@@ -111,7 +111,8 @@
       var tn = nr.reduce(function (a, v) { return a + num(v); }, 0), td = dr.reduce(function (a, v) { return a + num(v); }, 0);
       rows.push(cellsRow([b.rate.label, rate(tn, td)].concat(nr.map(function (v, i) { return rate(num(v), num(dr[i])); }))));
     }
-    var w = [7, 6].concat(b.cats.map(function () { return 6; }));
+    /* 본문 글자가 15pt로 커져 좁은 칸에서 라벨이 어색하게 끊기지 않도록 구분 칸을 조금 넓힌다 */
+    var w = [8, 6].concat(b.cats.map(function () { return 6; }));
     return { k: 'table', head: 1, rows: rows, widths: w };
   }
   function statTotals(b) {
@@ -220,7 +221,7 @@
       trs[p.r].push('<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="' + bf + '">' +
         '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">' +
         paras + '</hp:subList><hp:cellAddr colAddr="' + p.c + '" rowAddr="' + p.r + '"/><hp:cellSpan colSpan="' + p.cs + '" rowSpan="' + p.rs + '"/>' +
-        '<hp:cellSz width="' + w + '" height="' + h + '"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc>');
+        '<hp:cellSz width="' + w + '" height="' + h + '"/><hp:cellMargin left="283" right="283" top="141" bottom="141"/></hp:tc>');
     });
     var H = rowH.reduce(function (a, x) { return a + x; }, 0);
     return fill(T.tablePre, { TID: tid, ROWS: rowsN, COLS: cols, W: W, H: H }) +
