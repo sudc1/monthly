@@ -11,6 +11,7 @@
 <header class="top">
   <div class="brand" id="homeBtn" title="처음 화면으로" role="button" tabindex="0"><img src="img/suwon-mark.png" alt="수원도시공사" width="36" height="35"><h1>월간업무보고 쉬운 작성</h1></div>
   <span class="ctx" id="ctxText"></span>
+  <span class="lbl" id="verTag" title="도구 버전">v2026-12-11</span>
   <span class="grow"></span>
   <span class="savestate" id="saveState" role="status">자동 저장됨</span>
   <button type="button" class="btn sm hidden" id="btnDept" title="부서 바꾸기"></button>
@@ -42,6 +43,12 @@
 <dialog id="dlgConfirm" style="max-width:520px">
   <div class="dlg-h"><h2 id="cfTitle"></h2><p id="cfText"></p></div>
   <div class="dlg-f"><span class="grow"></span><button type="button" class="btn" id="cfNo">취소</button><button type="button" class="btn pri" id="cfYes">확인</button></div>
+</dialog>
+
+<dialog id="dlgSave" style="max-width:560px">
+  <div class="dlg-h"><h2>HWPX 파일 저장</h2><p id="svMsg"></p></div>
+  <div class="dlg-b" id="svBody"></div>
+  <div class="dlg-f"><span class="grow"></span><button type="button" class="btn" id="svClose">닫기</button></div>
 </dialog>
 
 <datalist id="dlLabels"></datalist>

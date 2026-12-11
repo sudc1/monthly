@@ -310,7 +310,7 @@
   }
   function parseHwpxSection(xml, DOMParserCtor, opts) {
     opts = opts || {};
-    var doc = new DOMParserCtor().parseFromString(xml, 'application/xml');
+    var doc = opts.doc || new DOMParserCtor().parseFromString(xml, 'application/xml');
     var rootEl = doc.documentElement;
     var FAC = String(opts.facility || '장안구민회관').replace(/\s+/g, '');
     var items = [], sec = null, cur = null, meta = {};
@@ -463,3 +463,4 @@
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.MR = api;
 })(this);
+

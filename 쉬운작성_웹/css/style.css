@@ -266,3 +266,13 @@ header.top{flex-wrap:wrap;row-gap:6px}
 .brand img{display:block;height:36px;width:auto}
 .brand h1{cursor:pointer}
 @media (max-width:640px){.brand img{height:30px}}
+
+.backbar{margin:0 0 12px}
+.backbar .btn{font-weight:700}
+#cfText{white-space:pre-line}
+
+.shadmin{border:2px solid var(--pri,#1f5fbf);border-radius:10px;padding:12px 14px;margin:10px 0;background:rgba(31,95,191,.05)}
+.shadmin h3{margin:0 0 6px;font-size:16px}
+.startlinks{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#sharedPanel{scroll-margin-top:72px}
+

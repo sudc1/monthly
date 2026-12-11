@@ -7,6 +7,8 @@
   var DEF_DEPT = '장안구민회관';   /* 기존 도구 자료와 이어지는 기본 부서 */
   /* 2026년 9~11월 월간업무보고에 실제로 실린 부서 이름. 목록에 없으면 직접 입력할 수 있습니다. */
   var DEPTS_DEFAULT = ['안전감사실', '홍보마케팅실', '기획처', '경영지원처', '사업기획처', '도시개발처', '도시정비처', '주차사업처', '교통약자지원센터', '교통시설사업처', '연화장', '자원순환센터', '장안구민회관', '종합운동장', '체육시설사업처', '가족여성회관', '장기요양지원센터'];
+  var SELF = '<!doctype html>\n' + document.documentElement.outerHTML;   /* 한 파일 버전에서 배포판 HTML을 만들 때 씀 */
+  var SINGLE = !!window.EASY_SINGLE;
   var DEPT = DEF_DEPT, DEPTCFG = { cur: null, custom: [] }, EMBEDS = [];
   function dk(b) { return DEPT === DEF_DEPT ? b : b + ':' + DEPT; }   /* 부서마다 저장 칸을 따로 씀 */
   function sK() { return dk(SKEY0); } function lK() { return dk(LKEY0); } function hK() { return dk(HEXTRA0); }
@@ -71,6 +73,18 @@
     };
   }
   function saveSet() { saveKey(sK(), SET); buildDatalists(); }
+  /* 구형·가져온 보관함 항목에 id·파트가 없어도 고르기가 되도록 보정 */
+  function fixLib() {
+    LIB = (LIB || []).filter(function (u) { return u && typeof u === 'object'; });
+    var seen = {};
+    LIB.forEach(function (u, i) {
+      if (!u.id || seen[u.id]) u.id = 'lib' + i + '_' + MR.uid();
+      seen[u.id] = 1;
+      if (!Array.isArray(u.blocks)) u.blocks = [];
+      if (!u.title) u.title = '(제목 없음)';
+      if (!u.part) u.part = '';
+    });
+  }
   function saveLib() { saveKey(lK(), LIB); }
   function isDateLabel(t) { var n = norm(t); return !!n && SET.dateWords.some(function (w) { return w && n.indexOf(norm(w)) >= 0; }); }
   /* '장소'처럼 짧은 이름이면 '운영장소', '회의장소'의 자주 쓰는 값을 함께 보여 줌 */
@@ -99,8 +113,23 @@
 
   /* ---------- 파일 도우미 ---------- */
   function download(name, blob) {
-    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+    /* 형식 추정으로 확장자가 바뀌지 않도록 항상 일반 바이너리로 저장한다 */
+    var b = new Blob([blob], { type: 'application/octet-stream' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }
+  /* 저장 위치·이름을 직접 고르는 저장창(지원 브라우저) → 확장자 유지. 미지원이면 일반 다운로드 */
+  function saveFile(name, blob, ext, desc) {
+    if (window.showSaveFilePicker && ext) {
+      var acc = {}; acc['application/octet-stream'] = [ext];
+      return window.showSaveFilePicker({ suggestedName: name, types: [{ description: desc || '파일', accept: acc }] }).then(function (fh) {
+        return fh.createWritable().then(function (w) { return w.write(blob).then(function () { return w.close(); }); });
+      }).then(function () { return 'picker'; }, function (e) {
+        if (e && e.name === 'AbortError') return 'cancel';
+        download(name, blob); return 'download';
+      });
+    }
+    download(name, blob); return Promise.resolve('download');
   }
   function pickFiles(accept, multiple, cb) {
     var fi = $('fileInput'); fi.value = ''; fi.accept = accept; fi.multiple = !!multiple;
@@ -134,12 +163,27 @@
         return readBuf(f).then(importHwpx).then(function (r) {
           if (!r.meta.year || !r.meta.month) throw new Error('보고월을 찾지 못했습니다');
           if (!r.items.length) throw new Error('내 부서 항목이 없습니다');
+          if (shHasMonth(r.meta.year, r.meta.month)) throw new Error('공용 자료 제' + SHARED.ver.no + '판에 이미 있는 달이라 넣지 않았습니다');
           addHistory({ y: r.meta.year, m: r.meta.month, items: r.items.map(plainCopy) }); ok.push(r.meta.year + '년 ' + r.meta.month + '월');
         }).catch(function (e) { bad.push(f.name + ' (' + e.message + ')'); });
       });
     }, Promise.resolve()).then(function () {
       toast((ok.length ? DEPT + ' 과거 보고서 ' + ok.length + '개를 보관했습니다: ' + ok.join(', ') : '보관한 파일이 없습니다') + (bad.length ? ' / 못 읽은 파일: ' + bad.join(' · ') : ''));
       return ok.length;
+    });
+  }
+  /* 제출 파일 읽기: .hwpx(제출 자료 내장) / .월보 / .json. 내장 자료가 없는 .hwpx는 본문을 읽어 파트별로 나눔 */
+  function readSubmitFile(f) {
+    if (!/\.hwpx$/i.test(f.name)) return readText(f).then(parseJson);
+    return readBuf(f).then(function (buf) {
+      return JSZip.loadAsync(buf).then(function (z) {
+        var e = z.file(SUBMIT_ENTRY);
+        if (e) return e.async('string').then(parseJson);
+        return importHwpx(buf).then(function (r) {
+          if (!r.items.length) throw new Error('내 부서 항목이 없습니다');
+          return { app: 'jangan-monthly-report', year: r.meta.year || L.year, month: r.meta.month || L.month, part: null, items: r.items, reportDate: '' };
+        });
+      });
     });
   }
   /* .월보 / .json / .hwpx 를 모두 {meta, items, part}로 읽음 */
@@ -217,6 +261,316 @@
     });
   }
 
+  /* ---------- 공사 공용 과거 보고서 자료 (모든 부서 공통) ----------
+     원칙: ① 관리 담당 한 곳만 만들고 고친다  ② 한 달은 파일 하나(보고월은 파일 이름이 아니라 본문에서 읽음)
+           ③ 발행 번호와 이력(lineage)으로 새 자료만 받아들이고, 옛 자료나 갈라진 자료는 그냥 덮어쓰지 않는다
+           ④ 개인이 이 PC에 올린 보고서는 공용 자료에 없는 달만 채운다 */
+  var SH_DB = 'jangan-monthly-report-shared', SH_LS = 'jangan-monthly-report-shared-v1';
+  var SHARED = null, SHARED_FORK = null, SH_ZIP = null, SH_ZIPSRC = null, SHARED_READY;
+  function shVer(s) { return s && s.ver ? s.ver : { no: 0, id: '', lineage: [] }; }
+  /* a가 b보다 새것이면 1, 옛것이면 -1, 같으면 0, 따로 갈라졌으면 null */
+  function shCompare(a, b) {
+    var va = shVer(a), vb = shVer(b);
+    if (!a && !b) return 0; if (!b) return 1; if (!a) return -1;
+    if (va.id === vb.id) return 0;
+    if ((va.lineage || []).indexOf(vb.id) >= 0) return 1;
+    if ((vb.lineage || []).indexOf(va.id) >= 0) return -1;
+    return null;
+  }
+  function shValid(o) { return o && o.app === 'jangan-monthly-report-shared' && o.ver && o.ver.id && typeof o.zip === 'string' && o.months && typeof o.months === 'object'; }
+  function idbOpen() {
+    return new Promise(function (ok, no) {
+      if (!window.indexedDB) { no(new Error('no idb')); return; }
+      var r = indexedDB.open(SH_DB, 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+      r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); };
+    });
+  }
+  function shLoadLocal() {
+    return idbOpen().then(function (db) {
+      return new Promise(function (ok) {
+        var q = db.transaction('kv').objectStore('kv').get('shared');
+        q.onsuccess = function () { ok(q.result || null); }; q.onerror = function () { ok(null); };
+      });
+    }).catch(function () { return loadKey(SH_LS, null); });
+  }
+  function shSaveLocal(o) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (ok, no) {
+        var t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(o, 'shared');
+        t.oncomplete = function () { ok(); }; t.onerror = function () { no(t.error); };
+      });
+    }).catch(function () {
+      try { localStorage.setItem(SH_LS, JSON.stringify(o)); } catch (e) { throw new Error('이 PC에 저장할 공간이 부족합니다'); }
+    });
+  }
+  /* 시작할 때: 파일에 들어 있는 공용 자료와 이 PC에 받아 둔 공용 자료 중 새것을 씀 */
+  function sharedInit() {
+    var emb = shValid(window.EASY_SHARED) ? window.EASY_SHARED : null;
+    SHARED_READY = shLoadLocal().then(function (loc) {
+      loc = shValid(loc) ? loc : null;
+      var c = shCompare(emb, loc);
+      if (c === null) { SHARED_FORK = { file: emb, pc: loc }; SHARED = shVer(emb).issuedAt >= shVer(loc).issuedAt ? emb : loc; }
+      else SHARED = c >= 0 ? emb : loc;
+      if (SHARED && SHARED === emb && c === 1) shSaveLocal(emb).catch(function () {});
+      return SHARED;
+    }).catch(function () { SHARED = emb; return SHARED; });
+    return SHARED_READY;
+  }
+  function shZip() {
+    if (!SHARED) return Promise.resolve(null);
+    if (SH_ZIP && SH_ZIPSRC === SHARED.ver.id) return Promise.resolve(SH_ZIP);
+    var bin = atob(SHARED.zip), u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return JSZip.loadAsync(u8).then(function (z) { SH_ZIP = z; SH_ZIPSRC = SHARED.ver.id; return z; });
+  }
+  function shKeyN(k) { var p = String(k).split('-'); return (+p[0]) * 12 + (+p[1]); }
+  function shKeyText(k) { var p = String(k).split('-'); return p[0] + '년 ' + (+p[1]) + '월'; }
+  function shMonthKeys() { return SHARED ? Object.keys(SHARED.months).sort(function (a, b) { return shKeyN(a) - shKeyN(b); }) : []; }
+  function shHasMonth(y, m) { return !!(SHARED && SHARED.months[hk(y, m)]); }
+  function shRange() { var k = shMonthKeys(); return k.length ? shKeyText(k[0]) + ' ~ ' + shKeyText(k[k.length - 1]) + ' · ' + k.length + '개월' : '비어 있음'; }
+  function shWho(o) { var v = shVer(o); return '제' + v.no + '판 · ' + String(v.issuedAt || '').slice(0, 16).replace('T', ' ') + ' · ' + (v.issuer || '?') + '에서 고침'; }
+  function shLabel() { if (!SHARED) return ''; var v = SHARED.ver; return '제' + v.no + '판 · ' + String(v.issuedAt || '').slice(0, 10) + ' · ' + (SHARED.owner || v.issuer || ''); }
+  /* 지금 부서의 과거 보고서를 공용 자료에서 꺼냄 */
+  function sharedReportsFor(dept) {
+    if (!SHARED) return Promise.resolve([]);
+    var keys = shMonthKeys().filter(function (k) { return (SHARED.months[k].depts || []).indexOf(dept) >= 0; });
+    if (!keys.length) return Promise.resolve([]);
+    return shZip().then(function (z) {
+      return Promise.all(keys.map(function (k) {
+        var f = z.file(k + '/' + dept + '.json'); if (!f) return null;
+        return f.async('string').then(function (t) {
+          var items = JSON.parse(t), ym = k.split('-');
+          if (dept !== DEF_DEPT) items.forEach(function (it) { if (SET.parts.indexOf(it.part) < 0) it.part = SET.parts[0] || it.part; });
+          return { y: +ym[0], m: +ym[1], items: items, src: '공용 자료' };
+        });
+      }));
+    }).then(function (l) { return l.filter(Boolean); });
+  }
+  /* 새 판 만들기: zip 수정 → 발행 번호 올림 → 이 PC 저장 */
+  function shPublish(z, months, note, owner) {
+    var old = SHARED, ov = shVer(old), id = 'sh' + Date.now().toString(36) + MR.uid();
+    return z.generateAsync({ type: 'base64', compression: 'DEFLATE', compressionOptions: { level: 6 } }).then(function (b64) {
+      var o = {
+        app: 'jangan-monthly-report-shared', version: 1,
+        owner: owner || (old && old.owner) || DEPT,
+        ver: { no: (ov.no || 0) + 1, id: id, issuedAt: new Date().toISOString(), issuer: DEPT, lineage: (ov.lineage || []).concat([id]).slice(-300) },
+        months: months, log: ((old && old.log) || []).concat([{ at: new Date().toISOString().slice(0, 16).replace('T', ' '), by: DEPT, text: note }]).slice(-200), zip: b64
+      };
+      return shSaveLocal(o).then(function () { SHARED = o; SHARED_FORK = null; SH_ZIP = z; SH_ZIPSRC = id; loadHistory(); return o; });
+    });
+  }
+  function shNewZip() { return SHARED ? shZip().then(function (z) { return z; }) : Promise.resolve(new JSZip()); }
+  function sha256(buf) {
+    try { return crypto.subtle.digest('SHA-256', buf).then(function (d) { return Array.prototype.map.call(new Uint8Array(d), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('').slice(0, 24); }); }
+    catch (e) { return Promise.resolve(''); }
+  }
+  /* 관리 담당 확인: 공용 자료는 한 곳에서만 고친다 */
+  function shGuard() {
+    if (!SHARED) return confirmBox('공용 자료 관리 담당 정하기', '이 PC의 「' + DEPT + '」을(를) 공사 공용 과거 보고서의 관리 담당으로 정합니다.\n앞으로 공용 자료는 이 PC에서만 추가·교체하고, 만든 파일을 모든 부서에 나눠 주세요.\n다른 부서에서 따로 만들면 자료가 갈라집니다.', '관리 담당으로 시작', '취소');
+    if (SHARED_FORK) return confirmBox('갈라진 공용 자료', '이 PC와 파일에 서로 다른 곳에서 만든 공용 자료가 있습니다. 먼저 아래 ‘공용 자료 상태’에서 하나로 정리한 뒤 고치세요.', '확인', '닫기').then(function () { return false; });
+    if (SHARED.owner && SHARED.owner !== DEPT) return confirmBox('관리 담당이 아닙니다', '공용 자료 관리 담당은 「' + SHARED.owner + '」입니다.\n여기서 고치면 관리 담당 자료와 갈라져 나중에 어느 쪽이 맞는지 알 수 없게 됩니다.\n고칠 보고서 파일은 관리 담당에게 보내는 것이 원칙입니다.', '그래도 여기서 고치기', '취소');
+    return Promise.resolve(true);
+  }
+  /* 관리 담당: 공사 전체 월간업무보고 한글 파일 여러 개 → 검토 → 공용 자료 반영 */
+  function sharedUpload() {
+    shGuard().then(function (ok) {
+      if (!ok) return;
+      pickFiles('.hwpx', true, function (fs) {
+        var res = [], bad = [], n = 0;
+        fs.reduce(function (p, f) {
+          return p.then(function () {
+            n++; toast('공용 자료로 읽는 중 ' + n + '/' + fs.length + ': ' + f.name + ' (파일마다 몇 초 걸립니다)');
+            return readBuf(f).then(function (buf) {
+              return sha256(buf).then(function (hash) {
+                return JSZip.loadAsync(buf).then(function (z) {
+                  var e = z.file('Contents/section0.xml'); if (!e) throw new Error('HWPX 본문을 찾지 못했습니다');
+                  return e.async('string');
+                }).then(function (xml) {
+                  var doc = new DOMParser().parseFromString(xml, 'application/xml');
+                  var r0 = MR.parseHwpxSection(xml, DOMParser, { facility: '__none__', doc: doc });
+                  if (!r0.meta.year || !r0.meta.month) throw new Error('본문에서 보고월(YYYY년 M월 월간업무보고)을 찾지 못했습니다');
+                  var boxes = (r0.boxNames || []);
+                  if (boxes.length < 3) throw new Error('부서가 ' + boxes.length + '곳뿐입니다. 공용 자료에는 공사 전체 보고서만 넣습니다');
+                  var data = {}, cnt = 0;
+                  boxes.forEach(function (b) {
+                    var r = MR.parseHwpxSection(xml, DOMParser, { facility: b, doc: doc, defaultPart: b === DEF_DEPT ? null : '전체' });
+                    if (r.items.length) { data[b] = r.items.map(plainCopy); cnt += r.items.length; }
+                  });
+                  if (!Object.keys(data).length) throw new Error('항목을 찾지 못했습니다');
+                  res.push({ f: f, file: f.name, size: f.size, lastModified: f.lastModified || 0, hash: hash, y: r0.meta.year, m: r0.meta.month, key: hk(r0.meta.year, r0.meta.month), data: data, items: cnt });
+                });
+              });
+            }).catch(function (e) { bad.push(f.name + ' (' + e.message + ')'); });
+          });
+        }, Promise.resolve()).then(function () { sharedReview(res, bad); });
+      });
+    });
+  }
+  function shScore(r) { return (/최종/.test(r.file) ? 4 : 0) + (/수정/.test(r.file) ? 1 : 0); }
+  function sharedReview(res, bad) {
+    if (!res.length) { confirmBox('공용 자료에 넣을 파일이 없습니다', bad.length ? '못 읽은 파일:\n' + bad.join('\n') : '고른 파일이 없습니다.', '확인', '닫기'); return; }
+    var byKey = {};
+    res.forEach(function (r) { (byKey[r.key] = byKey[r.key] || []).push(r); });
+    var keys = Object.keys(byKey).sort(function (a, b) { return shKeyN(a) - shKeyN(b); }), choice = {}, on = {};
+    keys.forEach(function (k) {
+      var l = byKey[k].sort(function (a, b) { return shScore(b) - shScore(a) || b.lastModified - a.lastModified || b.size - a.size; });
+      choice[k] = l[0];
+      var cur = SHARED && SHARED.months[k];
+      on[k] = !cur;                      /* 새 달은 넣고, 이미 있는 달은 직접 체크해야 바뀜 */
+      if (cur && cur.hash && cur.hash === l[0].hash) on[k] = false;
+    });
+    var draw = function () {
+      $('pkTitle').textContent = '공용 자료에 넣기 전 확인';
+      $('pkDesc').textContent = '보고월은 파일 이름이 아니라 본문에서 읽었습니다. 한 달에는 파일 하나만 들어갑니다. 이미 있는 달은 직접 체크해야 바뀝니다.';
+      var b = $('pkBody'); b.innerHTML = '';
+      if (bad.length) b.appendChild(h('div', { class: 'notice warn', text: '못 읽은 파일 ' + bad.length + '개: ' + bad.join(' · ') }));
+      var tb = h('table', { class: 'libtbl' }, h('tr', null, h('th', { text: '넣기' }), h('th', { text: '보고월' }), h('th', { text: '쓸 파일' }), h('th', { text: '부서·항목' }), h('th', { text: '상태' })));
+      keys.forEach(function (k) {
+        var l = byKey[k], c = choice[k], cur = SHARED && SHARED.months[k], st, cls = '';
+        if (cur && cur.hash && cur.hash === c.hash) { st = '이미 같은 파일이 들어 있음'; }
+        else if (cur) { st = '교체: 지금은 「' + cur.file + '」(' + String(cur.addedAt || '').slice(0, 10) + ' 추가)'; cls = 'warn'; }
+        else st = '새로 추가';
+        var fileCell;
+        if (l.length > 1) {
+          fileCell = h('div', null, h('div', { class: 'chip warn', text: '같은 달 파일 ' + l.length + '개 — 하나를 고르세요' }));
+          l.forEach(function (r, i) {
+            var id = 'shc' + k + '_' + i;
+            fileCell.appendChild(h('label', { for: id, style: 'display:block;margin-top:4px' },
+              h('input', { type: 'radio', name: 'shc' + k, id: id, checked: r === c, onchange: function () { choice[k] = r; draw(); } }),
+              ' ' + r.file + ' · ' + (r.lastModified ? new Date(r.lastModified).toISOString().slice(0, 10) + ' 수정' : '') + ' · ' + Math.round(r.size / 1024) + 'KB'));
+          });
+        } else fileCell = h('span', { text: c.file + (c.lastModified ? ' · ' + new Date(c.lastModified).toISOString().slice(0, 10) + ' 수정' : '') });
+        var cid = 'sho' + k;
+        tb.appendChild(h('tr', null,
+          h('td', null, h('input', { type: 'checkbox', id: cid, 'aria-label': k + ' 넣기', checked: !!on[k], onchange: function () { on[k] = this.checked; upd(); } })),
+          h('td', null, h('b', { text: ymText(c.y, c.m) })), h('td', null, fileCell),
+          h('td', { class: 'lbl', text: Object.keys(c.data).length + '개 부서 · ' + c.items + '건' }),
+          h('td', null, h('span', { class: cls ? 'chip warn' : 'lbl', text: st }))));
+      });
+      b.appendChild(h('div', { style: 'overflow-x:auto' }, tb));
+      var f = $('pkFoot'); f.innerHTML = '';
+      var go = h('button', { type: 'button', class: 'btn pri', id: 'btnShApply', onclick: function () {
+        var sel = keys.filter(function (k) { return on[k]; }); if (!sel.length) return;
+        go.disabled = true; go.textContent = '반영하는 중…';
+        shNewZip().then(function (z) {
+          var months = MR.clone(SHARED ? SHARED.months : {}), now = new Date().toISOString(), add = [], rep = [];
+          sel.forEach(function (k) {
+            var c = choice[k];
+            if (months[k]) { (months[k].depts || []).forEach(function (d) { z.remove(k + '/' + d + '.json'); }); rep.push(k + '(「' + months[k].file + '」→「' + c.file + '」)'); }
+            else add.push(k);
+            Object.keys(c.data).forEach(function (d) { z.file(k + '/' + d + '.json', JSON.stringify(c.data[d])); });
+            months[k] = { file: c.file, size: c.size, hash: c.hash, lastModified: c.lastModified, addedAt: now, by: DEPT, depts: Object.keys(c.data), items: c.items };
+          });
+          var note = (add.length ? '추가 ' + add.map(shKeyText).join(', ') : '') + (rep.length ? (add.length ? ' / ' : '') + '교체 ' + rep.join(', ') : '');
+          return shPublish(z, months, note);
+        }).then(function (o) {
+          $('dlgPick').close(); render();
+          confirmBox('공용 자료 제' + o.ver.no + '판을 만들었습니다', note2(o) + '\n\n아직 이 PC에만 있습니다. 설정 ‘공용 자료 나눠 주기’에서 새 파일을 만들어 모든 부서에 나눠 주세요.', '확인', '닫기');
+        }).catch(function (e) { SH_ZIP = null; go.disabled = false; upd(); toast('반영하지 못했습니다: ' + e.message); });
+      } });
+      var upd = function () { var c = keys.filter(function (k) { return on[k]; }).length; go.textContent = c + '개월 공용 자료에 반영'; go.disabled = !c; };
+      f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '취소', onclick: function () { $('dlgPick').close(); } })); f.appendChild(go); upd();
+    };
+    draw(); if (!$('dlgPick').open) $('dlgPick').showModal();
+  }
+  function note2(o) { var l = o.log[o.log.length - 1]; return (l ? l.text : '') + '\n범위: ' + shRange(); }
+  function sharedRemoveMonth(k) {
+    shGuard().then(function (ok) {
+      if (!ok) return;
+      confirmBox('공용 자료에서 빼기', ymText(+k.split('-')[0], +k.split('-')[1]) + ' 「' + SHARED.months[k].file + '」을(를) 공용 자료에서 뺍니다. 새 판이 만들어집니다.', '빼기', '취소').then(function (y) {
+        if (!y) return;
+        shZip().then(function (z) {
+          var months = MR.clone(SHARED.months), cur = months[k];
+          (cur.depts || []).forEach(function (d) { z.remove(k + '/' + d + '.json'); }); delete months[k];
+          return shPublish(z, months, '빼기 ' + shKeyText(k) + '(「' + cur.file + '」)');
+        }).then(function () { render(); toast('뺐습니다. 새 판을 나눠 주세요'); }).catch(function (e) { SH_ZIP = null; toast('빼지 못했습니다: ' + e.message); });
+      });
+    });
+  }
+  function shEmbedScript(o) { return '<script id="easyShared">window.EASY_SHARED = ' + (o ? JSON.stringify(o).replace(/</g, '\\u003c') : 'null') + ';<\/script>'; }
+  function withShared(html, o) { return html.replace(/<script id="easyShared">[\s\S]*?<\/script>/, function () { return shEmbedScript(o); }); }
+  /* 나눠 주기: 공용 자료를 넣은 새 HTML(부서별 배포 자료는 빼고) / 자료 파일(.json) */
+  function sharedExportHtml() {
+    if (!SHARED) return;
+    var html = withShared(SELF, SHARED).replace(/<script id="easyDist">[\s\S]*?<\/script>/, function () { return '<script id="easyDist">window.EASY_SINGLE = true;<\/script>'; });
+    var fn = '월간업무보고_쉬운작성_공용자료_제' + SHARED.ver.no + '판.html';
+    saveFile(fn, new Blob([html], { type: 'text/html;charset=utf-8' }), '.html', '웹 문서(HTML)').then(function (how) {
+      if (how !== 'cancel') confirmBox('나눠 줄 파일을 만들었습니다', '「' + fn + '」\n모든 부서에 이 파일을 나눠 주세요. 열면 공용 자료 제' + SHARED.ver.no + '판(' + shRange() + ')이 들어 있습니다.\n이미 쓰던 파일을 바꾸기 어려운 부서에는 ‘자료 파일(.json)’을 보내 ‘공용 자료 받기’로 넣게 하세요.', '확인', '닫기');
+    });
+  }
+  function sharedExportJson() {
+    if (!SHARED) return;
+    var fn = '월간업무보고_공용자료_제' + SHARED.ver.no + '판.json';
+    saveFile(fn, new Blob([JSON.stringify(SHARED)], { type: 'application/json' }), '.json', '공용 자료(JSON)');
+  }
+  /* 누구나: 받은 공용 자료 파일 넣기 — 새 판만 받아들임 */
+  function sharedImport() {
+    pickFiles('.json,.html', false, function (fs) {
+      var f = fs[0];
+      readText(f).then(function (t) {
+        var o;
+        if (/\.html?$/i.test(f.name)) {
+          var m = t.match(/<script id="easyShared">window\.EASY_SHARED = ([\s\S]*?);<\/script>/);
+          if (!m || m[1] === 'null') throw new Error('이 HTML에는 공용 자료가 없습니다');
+          o = JSON.parse(m[1]);
+        } else o = JSON.parse(t);
+        if (!shValid(o)) throw new Error('공용 자료 파일이 아닙니다');
+        var c = shCompare(o, SHARED);
+        if (c === 0) { toast('이미 같은 판(제' + o.ver.no + '판)이 들어 있습니다'); return; }
+        if (c === -1) { confirmBox('옛 판입니다', '받은 파일은 제' + o.ver.no + '판(' + String(o.ver.issuedAt).slice(0, 10) + ')이고, 이 PC에는 더 새로운 제' + SHARED.ver.no + '판이 있습니다. 반영하지 않았습니다.', '확인', '닫기'); return; }
+        var go = c === 1 ? Promise.resolve(true) : confirmBox('따로 만들어진 공용 자료입니다',
+          '지금: ' + shWho(SHARED) + '\n받은 파일: ' + shWho(o) +
+          '\n두 자료는 서로 다른 곳에서 고쳐졌습니다. 관리 담당(「' + (o.owner || '?') + '」)에게 어느 쪽이 맞는지 확인하세요. 받은 파일로 바꿀까요?', '받은 파일로 바꾸기', '지금 것 유지');
+        return go.then(function (ok) {
+          if (!ok) return;
+          return shSaveLocal(o).then(function () { SHARED = o; SHARED_FORK = null; SH_ZIP = null; loadHistory(); render(); toast('공용 자료 제' + o.ver.no + '판을 넣었습니다: ' + shRange()); });
+        });
+      }).catch(function (e) { toast('넣지 못했습니다: ' + e.message); });
+    });
+  }
+  function sharedPanel() {
+    var v = h('div', { class: 'panel', id: 'sharedPanel' }, h('h2', { text: '공사 공용 과거 보고서 (모든 부서 공통)' }),
+      h('p', { class: 'desc', text: '공사 전체 월간업무보고 한글 파일을 관리 담당 한 곳에서 모아 넣고, 그 파일을 모든 부서에 나눠 씁니다. 각 부서는 여기서 자기 부서 부분을 ‘지난달 결과’, ‘지난 보고서에서’에 씁니다.' }));
+    if (SHARED_FORK) v.appendChild(h('div', { class: 'notice warn' },
+      h('b', { text: '공용 자료가 두 갈래입니다. ' }),
+      h('span', { text: '이 파일: ' + (SHARED_FORK.file ? shWho(SHARED_FORK.file) : '없음') + ' / 이 PC: ' + (SHARED_FORK.pc ? shWho(SHARED_FORK.pc) : '없음') + '. 관리 담당에게 확인한 뒤 맞는 쪽을 고르세요. ' }),
+      h('div', { class: 'row', style: 'margin-top:6px' },
+        ['file', 'pc'].map(function (w) {
+          var o = SHARED_FORK[w]; if (!o) return null;
+          return h('button', { type: 'button', class: 'btn sm', text: (w === 'file' ? '이 파일 것' : '이 PC 것') + '(제' + o.ver.no + '판) 쓰기', onclick: function () { shSaveLocal(o).then(function () { SHARED = o; SHARED_FORK = null; SH_ZIP = null; loadHistory(); render(); }); } });
+        }))));
+    if (!SHARED) v.appendChild(h('div', { class: 'notice info', text: '아직 공용 자료가 없습니다. 관리 담당이 만들어 나눠 준 파일을 쓰거나, 받은 자료 파일(.json)을 ‘공용 자료 받기’로 넣으세요.' }));
+    else {
+      v.appendChild(h('div', { class: 'row' }, h('span', { class: 'chip part', text: '제' + SHARED.ver.no + '판' }),
+        h('span', { text: '관리 담당: ' + (SHARED.owner || '') + ' · 마지막 발행 ' + String(SHARED.ver.issuedAt).slice(0, 16).replace('T', ' ') + ' · ' + shRange() })));
+      var tb = h('table', { class: 'libtbl' }, h('tr', null, h('th', { text: '보고월' }), h('th', { text: '원본 파일' }), h('th', { text: '부서·항목' }), h('th', { text: '넣은 날·곳' }), h('th', { text: '' })));
+      shMonthKeys().slice().reverse().forEach(function (k) {
+        var r = SHARED.months[k], mine = (r.depts || []).indexOf(DEPT) >= 0;
+        tb.appendChild(h('tr', null, h('td', null, h('b', { text: shKeyText(k) })), h('td', { text: r.file }),
+          h('td', { class: 'lbl', text: (r.depts || []).length + '개 부서 · ' + (r.items || '') + '건' + (mine ? '' : ' · ' + DEPT + ' 없음') }),
+          h('td', { class: 'lbl', text: String(r.addedAt || '').slice(0, 10) + ' · ' + (r.by || '') }),
+          h('td', null, h('button', { type: 'button', class: 'btn danger sm', text: '빼기', title: '관리 담당만', onclick: function () { sharedRemoveMonth(k); } }))));
+      });
+      v.appendChild(h('details', { class: 'more' }, h('summary', { text: '들어 있는 달 보기 (' + shMonthKeys().length + '개월)' }), h('div', { style: 'overflow-x:auto' }, tb)));
+      if ((SHARED.log || []).length) v.appendChild(h('details', { class: 'more' }, h('summary', { text: '고친 기록' }),
+        h('ul', null, SHARED.log.slice().reverse().slice(0, 30).map(function (l) { return h('li', { class: 'lbl', text: l.at + ' · ' + l.by + ' · ' + l.text }); }))));
+    }
+    v.appendChild(h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { type: 'button', class: 'btn', id: 'btnShImport', text: '공용 자료 받기 (.json / 나눠 받은 .html)', onclick: sharedImport })));
+    var admin = h('div', { class: 'shadmin', id: 'shAdmin' }, h('h3', { text: '관리 담당: 월간업무보고 한글 파일 올리기 · 나눠 주기' + (SHARED && SHARED.owner ? ' (담당: ' + SHARED.owner + ')' : '') }),
+      h('ol', { class: 'lbl' },
+        h('li', { text: '공사 전체 월간업무보고 한글 파일(.hwpx)을 올립니다. 여러 달을 한꺼번에 골라도 됩니다.' }),
+        h('li', { text: '확인 창에서 달마다 쓸 파일을 확인합니다. 같은 달 파일이 여러 개면 하나만 고르고, 이미 있는 달은 직접 체크해야 바뀝니다.' }),
+        h('li', { text: '반영하면 발행 번호가 하나 올라갑니다(제N판). ‘나눠 줄 파일 만들기’로 만든 파일을 모든 부서에 보냅니다.' })),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn pri', id: 'btnShUpload', text: '📄 월간업무보고 한글 파일 올리기', onclick: sharedUpload }),
+        SHARED ? h('button', { type: 'button', class: 'btn', id: 'btnShHtml', text: '나눠 줄 파일 만들기 (.html)', onclick: sharedExportHtml }) : null,
+        SHARED ? h('button', { type: 'button', class: 'btn', id: 'btnShJson', text: '자료 파일만 저장 (.json)', onclick: sharedExportJson }) : null));
+    v.insertBefore(admin, v.children[2] || null);
+    return v;
+  }
+
   /* ---------- 과거 보고서 ---------- */
   function histFind(key) { return HIST.filter(function (r) { return hk(r.y, r.m) === key; })[0]; }
   var histTok = 0, BASE_TXT = null;
@@ -229,13 +583,14 @@
   function loadHistory() {
     var tok = ++histTok; HIST_READY = false; HIST = [];
     /* 기본 수록 보고서는 장안구민회관 자료입니다. 다른 부서는 가져온 보고서·배포 자료로 채웁니다. */
-    var p = DEPT === DEF_DEPT ? baseText() : Promise.resolve('[]');
-    return p.then(function (t) {
+    var p = DEPT === DEF_DEPT ? baseText() : Promise.resolve('[]'), shr = [];
+    return Promise.resolve(SHARED_READY).then(function () { return sharedReportsFor(DEPT); }).then(function (l) { shr = l; return p; }).then(function (t) {
       if (tok !== histTok) return;
       var base = JSON.parse(t), extra = loadKey(hK(), []), map = {};
       base.forEach(function (r) { r.src = '기본 수록'; map[hk(r.y, r.m)] = r; });
       (Array.isArray(extra) ? extra : []).forEach(function (r) { r.src = '이 PC에 추가'; map[hk(r.y, r.m)] = r; });
       ((EMBED && EMBED.hist) || []).forEach(function (r) { r.src = '배포판'; map[hk(r.y, r.m)] = MR.clone(r); });
+      shr.forEach(function (r) { map[hk(r.y, r.m)] = r; });   /* 공용 자료가 가장 우선 */
       HIST = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.y - a.y || b.m - a.m; });
       HIST.forEach(function (r) { r.items.forEach(function (it, i) { it._k = hk(r.y, r.m) + '#' + i; }); });
       HIST_READY = true; render();
@@ -246,6 +601,7 @@
     extra = extra.filter(function (r) { return !(r.y === rep.y && r.m === rep.m); }); extra.push(rep);
     saveKey(hK(), extra);
     rep.src = '이 PC에 추가';
+    if (shHasMonth(rep.y, rep.m) && HIST.some(function (r) { return r.y === rep.y && r.m === rep.m && r.src === '공용 자료'; })) return;
     HIST = HIST.filter(function (r) { return !(r.y === rep.y && r.m === rep.m); }).concat([rep]).sort(function (a, b) { return b.y - a.y || b.m - a.m; });
     rep.items.forEach(function (it, i) { it._k = hk(rep.y, rep.m) + '#' + i; });
   }
@@ -590,7 +946,36 @@
     else if (UI.view === 'lead') renderLead(app);
     else if (UI.view === 'dept') renderDeptPick(app);
     else renderSettings(app);
+    addBackBar(app); syncHistory();
   }
+  /* 뒤로가기: 화면 위쪽 ‘← 이전’ 버튼 + 브라우저 뒤로가기(마우스 뒤로 버튼 포함) */
+  function backTarget() {
+    if (UI.view === 'staff') return UI.step > 1 ? { label: '← 이전 단계: ' + STEP_NAMES[UI.step - 2], go: function () { goStep(UI.step - 1); } } : { label: '← 처음 화면', go: function () { saveStaffNow(); UI.view = 'start'; render(); window.scrollTo(0, 0); } };
+    if (UI.view === 'lead') return { label: '← 처음 화면', go: function () { saveLeadNow(); UI.view = 'start'; render(); window.scrollTo(0, 0); } };
+    if (UI.view === 'set') return { label: '← 돌아가기', go: function () { UI.view = UI.settingsFrom || 'start'; render(); window.scrollTo(0, 0); } };
+    if (UI.view === 'dept' && DEPTCFG.cur) return { label: '← 처음 화면', go: function () { UI.view = 'start'; render(); window.scrollTo(0, 0); } };
+    return null;
+  }
+  function addBackBar(app) {
+    var t = backTarget(); if (!t) return;
+    var bar = h('div', { class: 'backbar' }, h('button', { type: 'button', class: 'btn', id: 'btnBack', text: t.label, onclick: t.go }));
+    app.insertBefore(bar, app.firstChild);
+  }
+  var HIST_LAST = null, FROM_POP = false;
+  function syncHistory() {
+    var key = UI.view + ':' + (UI.view === 'staff' ? UI.step : '');
+    if (HIST_LAST === null) { try { history.replaceState({ v: UI.view, s: UI.step }, ''); } catch (e) {} }
+    else if (key !== HIST_LAST && !FROM_POP) { try { history.pushState({ v: UI.view, s: UI.step }, ''); } catch (e) {} }
+    HIST_LAST = key; FROM_POP = false;
+  }
+  window.addEventListener('popstate', function (e) {
+    var d = document.querySelector('dialog[open]'); if (d) d.close();
+    var st = e.state; if (!st) st = { v: 'start', s: 1 };
+    if (st.v === 'staff' && !(S && S.part)) st = { v: 'start', s: 1 };
+    if (st.v === 'lead' && !L) st = { v: 'start', s: 1 };
+    saveStaffNow(); saveLeadNow();
+    UI.view = st.v; UI.step = st.s || 1; FROM_POP = true; render(); window.scrollTo(0, 0);
+  });
 
   /* ---------- 시작 화면 ---------- */
   function deptList() { return DEPTS_DEFAULT.concat(DEPTCFG.custom.filter(function (d) { return DEPTS_DEFAULT.indexOf(d) < 0; })); }
@@ -628,6 +1013,7 @@
     SET = loadKey(sK(), null);
     if (!SET || !SET.parts || !SET.fields || !SET.dateWords) SET = (EMBED && EMBED.settings) ? MR.clone(EMBED.settings) : defaultSettings();
     LIB = loadKey(lK(), []); if (!Array.isArray(LIB)) LIB = [];
+    fixLib();
     if (EMBED && Array.isArray(EMBED.library)) {
       var added = 0;
       EMBED.library.forEach(function (u) { if (!LIB.some(function (x) { return norm(x.title) === norm(u.title); })) { LIB.push(u); added++; } });
@@ -651,6 +1037,7 @@
       h('div', null, h('h2', { text: '무엇을 하시겠어요?' }), h('p', { class: 'intro', text: DEPT + ' 월간업무보고 — 직원은 내 몫만 쓰고, 팀장은 모아서 한글(HWPX) 보고서를 만듭니다.' })),
       h('div', { class: 'deptbar', id: 'deptBar' }, h('span', { class: 'lbl', text: '내 부서' }), h('b', { text: DEPT }), h('button', { type: 'button', class: 'btn sm', text: '부서 바꾸기', onclick: function () { UI.view = 'dept'; render(); } })),
       EMBED ? h('div', { class: 'embedinfo', text: '지금은 ' + ymText(EMBED.year, EMBED.month) + ' 배포 자료가 들어 있습니다. 지난달(' + (EMBED.base ? EMBED.base.m + '월호' : '') + ') 계획이 들어 있어 ‘지난달 결과’ 단계에 바로 나타납니다.' }) : null,
+      h('div', { class: 'embedinfo', id: 'sharedInfo', text: SHARED ? '공사 공용 과거 보고서 ' + shLabel() + ' · ' + shRange() + (SHARED_FORK ? ' — ⚠ 두 갈래가 있습니다. 설정에서 정리하세요' : '') : '공사 공용 과거 보고서: 아직 없음 (설정에서 받을 수 있습니다)' }),
       h('div', { class: 'roles' },
         h('button', { type: 'button', class: 'role', id: 'roleStaff', onclick: goStaff },
           h('span', { class: 'who', text: '직원' }), h('b', { text: '내 파트 작성하기' }),
@@ -661,6 +1048,7 @@
           h('span', { text: '직원들이 보낸 제출 파일을 끌어다 놓고, 순서를 정리한 뒤 HWPX 보고서와 다음 달 배포판을 만듭니다.' }),
           lw && lw.items.length ? h('span', { class: 'now', text: '이어서: ' + ymText(lw.year, lw.month) + ' · ' + lw.items.length + '건 모음' }) : null)),
       h('div', { class: 'startlinks' },
+        h('button', { type: 'button', class: 'btn sm', id: 'btnGoShared', text: '📄 공용 과거 보고서(월간업무보고 한글 파일) 올리기·받기', onclick: function () { UI.settingsFrom = 'start'; UI.view = 'set'; render(); setTimeout(function () { var p = $('sharedPanel'); if (p) p.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50); } }),
         h('span', { class: 'lbl', text: '자료는 이 PC에만 저장되고 인터넷으로 보내지 않습니다.' }))));
   }
   function goStaff() {
@@ -754,11 +1142,11 @@
       var n = S.items.length;
       wz.appendChild(h('div', { class: 'notice ' + (n ? 'ok' : 'info'), text: n ? '이 달·이 파트로 이미 ' + n + '건을 써 두었습니다. ‘다음’을 눌러 이어서 쓰세요.' : '좋습니다. ‘다음’을 눌러 지난달 결과부터 정리합니다.' }));
     }
-    wz.appendChild(h('details', { class: 'more' }, h('summary', { text: '예전에 저장한 파일로 이어서 쓰기 (.월보 / .json)' }),
+    wz.appendChild(h('details', { class: 'more' }, h('summary', { text: '예전에 저장한 파일로 이어서 쓰기 (.hwpx / .월보 / .json)' }),
       h('p', { class: 'lbl', text: '다른 PC에서 쓰던 내용이나 예전 작성 도구의 작업 파일을 불러옵니다. 지금 이 달·파트에 쓴 내용은 파일 내용으로 바뀝니다.' }),
       h('button', { type: 'button', class: 'btn', text: '파일 고르기', onclick: function () {
-        pickFiles('.월보,.json', false, function (fs) {
-          readText(fs[0]).then(parseJson).then(function (o) {
+        pickFiles('.hwpx,.월보,.json', false, function (fs) {
+          readSubmitFile(fs[0]).then(function (o) {
             var part = o.part || S.part;
             if (!part) { toast('파일에 파트 정보가 없습니다. 먼저 내 파트를 고르세요'); return; }
             var items = o.part ? o.items : o.items.filter(function (i) { return i.part === part; });
@@ -775,27 +1163,95 @@
       } })));
   }
 
-  /* 2단계: 지난달 계획 카드 */
+  /* 2단계: 지난달 계획 카드 — 보고서가 있는 아무 달이나 골라 불러온다 */
+  function prevDefaultYM() { return MR.prevYM(S.year, S.month); }
+  function prevSel() {
+    var d = prevDefaultYM(), s = S.prevSel;
+    if (!s || !s.y || !s.m) return d;
+    var v = { y: +s.y, m: +s.m };
+    if (!(v.m >= 1 && v.m <= 12) || !(v.y >= 2000 && v.y <= 2100)) return d;
+    return v;
+  }
+  function isPrevDefault(sel) { var d = prevDefaultYM(); return sel.y === d.y && sel.m === d.m; }
+  function setPrevSel(v) {
+    var d = prevDefaultYM();
+    if (+v.y === d.y && +v.m === d.m) delete S.prevSel; else S.prevSel = { y: +v.y, m: +v.m };
+    saveStaff(); render();
+  }
+  /* 제목에 쓸 달 이름 — 같은 해면 ‘3월’, 다른 해면 ‘2025년 3월’ */
+  function monLabel(sel) { return sel.y === S.year ? sel.m + '월' : sel.y + '년 ' + sel.m + '월'; }
   function prevPool() {
-    if (S.prevPool && S.prevPool.items && S.prevPool.items.length) return { src: S.prevPool.src, items: S.prevPool.items, file: true };
-    var pm = MR.prevYM(S.year, S.month), rep = histFind(hk(pm.y, pm.m));
+    var sel = prevSel(), fp = S.prevPool;
+    /* 파일에서 불러온 계획은 불러올 때의 달에서만 쓴다(달을 바꾸면 그 달 보고서를 본다).
+       예전 판에서 불러와 둔 자료(연·월 기록 없음)는 기본값인 지난달 것으로 본다. */
+    if (fp && fp.items && fp.items.length) {
+      var dflt = prevDefaultYM(), fy = fp.y == null ? dflt.y : fp.y, fm = fp.m == null ? dflt.m : fp.m;
+      if (fy === sel.y && fm === sel.m) return { src: fp.src, items: fp.items, file: true, y: sel.y, m: sel.m };
+    }
+    var rep = histFind(hk(sel.y, sel.m));
     if (!rep) return null;
-    return { src: ymText(rep.y, rep.m) + (rep.src === '배포판' ? ' (배포판)' : rep.src === '이 PC에 추가' ? ' (이 PC)' : ' (수록 보고서)'), items: rep.items.filter(function (i) { return i.sec === 'plan'; }) };
+    return { src: ymText(rep.y, rep.m) + (rep.src === '배포판' ? ' (배포판)' : rep.src === '이 PC에 추가' ? ' (이 PC)' : ' (수록 보고서)'), items: rep.items.filter(function (i) { return i.sec === 'plan'; }), y: rep.y, m: rep.m };
+  }
+  /* 연·월 고르기: ◀ [2026년] [11월호 · 자료 있음] ▶ */
+  function pickYears(baseY) {
+    var ys = {}, out = [], y;
+    HIST.forEach(function (r) { ys[r.y] = 1; });
+    for (y = baseY - 6; y <= baseY + 1; y++) ys[y] = 1;
+    Object.keys(ys).forEach(function (k) { out.push(+k); });
+    out.sort(function (a, b) { return b - a; });
+    return out;
+  }
+  function ymPicker(v, onChange, opt) {
+    opt = opt || {};
+    var cur = { y: +v.y, m: +v.m };
+    var years = pickYears(opt.baseYear || S.year);
+    if (years.indexOf(cur.y) < 0) { years.push(cur.y); years.sort(function (a, b) { return b - a; }); }
+    var ys = h('select', { 'aria-label': '연도' });
+    years.forEach(function (y) { ys.appendChild(h('option', { value: y, text: y + '년' })); });
+    ys.value = cur.y;
+    var ms = h('select', { 'aria-label': '월' });
+    var fill = function () {
+      var y = +ys.value, keep = Math.min(12, Math.max(1, +ms.value || cur.m));
+      ms.innerHTML = '';
+      for (var m = 1; m <= 12; m++) ms.appendChild(h('option', { value: m, text: m + '월호' + (histFind(hk(y, m)) ? ' · 자료 있음' : '') }));
+      ms.value = keep;
+    };
+    fill(); ms.value = cur.m;
+    var fire = function () { onChange({ y: +ys.value, m: +ms.value }); };
+    ys.onchange = function () { fill(); fire(); };
+    ms.onchange = fire;
+    var shift = function (d) {
+      var t = (+ys.value) * 12 + (+ms.value - 1) + d;
+      onChange({ y: Math.floor(t / 12), m: t % 12 + 1 });
+    };
+    return h('div', { class: 'row ymbar' },
+      h('button', { type: 'button', class: 'btn sm', 'aria-label': '한 달 앞', title: '한 달 앞', text: '◀', onclick: function () { shift(-1); } }),
+      ys, ms,
+      h('button', { type: 'button', class: 'btn sm', 'aria-label': '한 달 뒤', title: '한 달 뒤', text: '▶', onclick: function () { shift(1); } }),
+      histFind(hk(+ys.value, +ms.value)) ? h('span', { class: 'chip ok', text: '자료 있음' }) : h('span', { class: 'chip', text: '자료 없음' }));
   }
   function step2(wz) {
-    var pm = MR.prevYM(S.year, S.month);
-    stepHead(wz, '2. 지난달(' + pm.m + '월) 계획은 어떻게 되었나요?', '카드마다 하나만 누르세요. ‘예정대로 함’이면 참여인원 같은 숫자만 넣으면 됩니다.');
-    if (!HIST_READY && !S.prevPool) { wz.appendChild(h('div', { class: 'empty', text: '지난달 보고서를 찾는 중입니다…' })); return; }
+    var sel = prevSel(), def = isPrevDefault(sel), dm = prevDefaultYM();
+    if (!HIST_READY) {
+      stepHead(wz, def ? '2. 지난달(' + sel.m + '월) 계획은 어떻게 되었나요?' : '2. ' + ymText(sel.y, sel.m) + ' 계획은 어떻게 되었나요?', '과거 보고서를 찾는 중입니다.');
+      wz.appendChild(h('div', { class: 'empty', text: '과거 보고서를 찾는 중입니다…' }));
+      return;
+    }
+    stepHead(wz, def ? '2. 지난달(' + sel.m + '월) 계획은 어떻게 되었나요?' : '2. ' + ymText(sel.y, sel.m) + ' 계획은 어떻게 되었나요?', '카드마다 하나만 누르세요. ‘예정대로 함’이면 참여인원 같은 숫자만 넣으면 됩니다.');
+    wz.appendChild(h('div', { class: 'panel', style: 'padding:12px 14px;display:flex;flex-direction:column;gap:8px' },
+      h('div', { class: 'row' }, h('b', { class: 'lbl', text: '불러올 달' }), ymPicker(sel, setPrevSel, { baseYear: S.year }),
+        def ? null : h('button', { type: 'button', class: 'btn ghost sm', text: '지난달(' + dm.m + '월)로 되돌리기', onclick: function () { setPrevSel(dm); } })),
+      h('div', { class: 'lbl', text: '◀ ▶로 달을 넘기면 그 달 보고서의 계획을 바로 불러옵니다. 지난 보고서가 있는 아무 달이나 골라도 됩니다.' + (def ? '' : ' 지난달은 ' + ymText(dm.y, dm.m) + '입니다.') })));
     var pool = prevPool();
     var srcRow = h('div', { class: 'row' });
     if (pool) srcRow.appendChild(h('span', { class: 'lbl', text: '불러온 곳: ' + pool.src + ' · 계획 ' + pool.items.length + '건' }));
     srcRow.appendChild(h('span', { class: 'grow' }));
-    srcRow.appendChild(h('button', { type: 'button', class: 'btn sm', text: '다른 파일에서 지난달 계획 불러오기', title: '.hwpx, .월보, .json', onclick: pickPrevFile }));
-    if (S.prevPool) srcRow.appendChild(h('button', { type: 'button', class: 'btn ghost sm', text: '수록된 보고서로 되돌리기', onclick: function () { S.prevPool = null; saveStaff(); render(); } }));
+    srcRow.appendChild(h('button', { type: 'button', class: 'btn sm', text: '다른 파일에서 ' + sel.m + '월 계획 불러오기', title: '.hwpx, .월보, .json', onclick: pickPrevFile }));
+    if (pool && pool.file) srcRow.appendChild(h('button', { type: 'button', class: 'btn ghost sm', text: '수록된 보고서로 되돌리기', onclick: function () { S.prevPool = null; saveStaff(); render(); } }));
     wz.appendChild(srcRow);
     if (!pool) {
-      wz.appendChild(h('div', { class: 'empty' }, h('div', { text: pm.y + '년 ' + pm.m + '월호 ' + DEPT + ' 보고서가 아직 없습니다.' }),
-        h('div', { text: '위의 ‘다른 파일에서 지난달 계획 불러오기’로 지난달 월간업무보고(.hwpx)를 고르세요. 공사 전체 보고서 파일이면 「' + DEPT + '」 부분만 자동으로 가져옵니다. 이번이 첫 달이면 3단계로 넘어가도 됩니다.' })));
+      wz.appendChild(h('div', { class: 'empty' }, h('div', { text: sel.y + '년 ' + sel.m + '월호 ' + DEPT + ' 보고서가 아직 없습니다.' }),
+        h('div', { text: '◀ ▶나 위의 연·월에서 자료가 있는 다른 달을 고르거나, ‘다른 파일에서 ' + sel.m + '월 계획 불러오기’로 그 달 월간업무보고(.hwpx)를 직접 고르세요. 공사 전체 보고서 파일이면 「' + DEPT + '」 부분만 자동으로 가져옵니다. 이번이 첫 달이면 3단계로 넘어가도 됩니다.' })));
     } else {
       var mine = pool.items.filter(function (x) { return x.part === S.part; });
       var others = pool.items.filter(function (x) { return x.part !== S.part; });
@@ -824,9 +1280,22 @@
         wz.appendChild(det);
       }
     }
+    /* 다른 달 카드에서 정리해 둔 결과도 이 보고서에 들어가므로 숨기지 않고 알린다 */
+    var curKey = hk(sel.y, sel.m), otherMon = {};
+    S.items.forEach(function (i) { if (i.sec === 'result' && i.fromPrev && i.srcYM && i.srcYM !== curKey) otherMon[i.srcYM] = (otherMon[i.srcYM] || 0) + 1; });
+    var otherKeys = Object.keys(otherMon);
+    if (otherKeys.length) {
+      var otherTot = otherKeys.reduce(function (a, k) { return a + otherMon[k]; }, 0);
+      wz.appendChild(h('div', { class: 'notice warn' },
+        h('div', { text: '다른 달 카드에서 정리한 결과 ' + otherTot + '건도 이 보고서에 함께 들어갑니다. 그 달로 돌아가 고치거나 취소할 수 있습니다.' }),
+        h('div', { class: 'row', style: 'margin-top:6px' }, otherKeys.map(function (k) {
+          var p = k.split('-');
+          return h('button', { type: 'button', class: 'btn sm', text: ymText(+p[0], +p[1]) + ' ' + otherMon[k] + '건 보기', onclick: function () { setPrevSel({ y: +p[0], m: +p[1] }); } });
+        }))));
+    }
     var extra = S.items.filter(function (i) { return i.sec === 'result' && !i.fromPrev; });
     var box = h('div', { class: 'panel', style: 'padding:16px 18px;display:flex;flex-direction:column;gap:10px' },
-      h('div', { class: 'row' }, h('b', { text: '계획에 없던 ' + pm.m + '월 성과' }), h('span', { class: 'lbl', text: '지난달 계획에는 없었지만 한 일이 있으면 더하세요.' }), h('span', { class: 'grow' }),
+      h('div', { class: 'row' }, h('b', { text: '계획에 없던 ' + monLabel(sel) + ' 성과' }), h('span', { class: 'lbl', text: monLabel(sel) + ' 계획에는 없었지만 한 일이 있으면 더하세요.' }), h('span', { class: 'grow' }),
         h('button', { type: 'button', class: 'btn', text: '+ 성과 새로 쓰기', onclick: function () { chooseTemplate('result'); } })));
     if (extra.length) { var l = h('div', { class: 'cards' }); extra.forEach(function (it) { l.appendChild(itemCard(it, S)); }); box.appendChild(l); }
     wz.appendChild(box);
@@ -837,10 +1306,10 @@
       readReportFile(fs[0]).then(function (o) {
         var items = o.items.filter(function (i) { return i.sec === 'plan'; }).map(function (i, n) { var c = MR.clone(i); c._k = 'file#' + n; return c; });
         if (!items.length) { toast('이 파일에서 계획 항목을 찾지 못했습니다'); return; }
-        var pm = MR.prevYM(S.year, S.month);
-        S.prevPool = { src: fs[0].name, items: items };
+        var sel = prevSel();
+        S.prevPool = { src: fs[0].name, items: items, y: sel.y, m: sel.m };
         saveStaff(); render();
-        toast('계획 ' + items.length + '건을 불러왔습니다' + (o.month && o.month !== pm.m ? ' — 주의: ' + o.month + '월호 파일입니다(지난달은 ' + pm.m + '월)' : ''));
+        toast('계획 ' + items.length + '건을 불러왔습니다' + (o.month && +o.month !== sel.m ? ' — 주의: ' + o.month + '월호 파일입니다(고른 달은 ' + sel.m + '월)' : ''));
       }).catch(function (e) { toast('읽을 수 없습니다: ' + e.message); });
     });
   }
@@ -871,6 +1340,7 @@
     if (!res) {
       res = MR.clone(x); delete res._k;
       res.id = MR.uid(); res.sec = 'result'; res.part = S.part; res.fromPrev = true; res.needsReview = false; delete res.fromHist;
+      var ps = prevSel(); res.srcYM = hk(ps.y, ps.m);   /* 어느 달 카드에서 만든 결과인지 */
       S.items.push(res);
     }
     res.needsResult = ns === 'changed';
@@ -959,7 +1429,7 @@
     var ly = sameMonthReport(S);
     wz.appendChild(h('div', { class: 'big-choices', id: 'planChoices' },
       h('button', { type: 'button', class: 'bigc', onclick: function () { pickFromHist(S, 'plan'); } },
-        h('b', { text: '📂 작년 같은 달에서' }), h('span', { text: ly ? ymText(ly.y, ly.m) + ' 계획에서 골라 가져옵니다. 연도는 올해로 바뀝니다.' : (HIST_READY ? '같은 달 보고서가 없습니다. 눌러서 지난 보고서(.hwpx)를 가져오세요.' : '과거 보고서를 불러오는 중…') })),
+        h('b', { text: '📂 지난 보고서에서' }), h('span', { text: ly ? ymText(ly.y, ly.m) + ' 계획에서 골라 가져옵니다. 연도는 올해로 바뀝니다. 다른 달 보고서도 골라 올 수 있습니다.' : (HIST_READY ? '같은 달 보고서가 없습니다. 눌러서 다른 달 보고서나 지난 보고서(.hwpx)를 가져오세요.' : '과거 보고서를 불러오는 중…') })),
       h('button', { type: 'button', class: 'bigc', onclick: function () { pickFromLib(S, 'plan'); } },
         h('b', { text: '⭐ 자주 쓰는 업무에서' }), h('span', { text: '저장해 둔 반복 업무 ' + LIB.filter(function (u) { return u.part === S.part; }).length + '건 (전체 ' + LIB.length + '건)' })),
       h('button', { type: 'button', class: 'bigc', onclick: function () { chooseTemplate('plan'); } },
@@ -1006,17 +1476,22 @@
   function pickFromHist(st, sec) {
     if (!HIST_READY) { toast('과거 보고서를 불러오는 중입니다. 잠시 후 다시 누르세요'); return; }
     if (!HIST.length) { histImportDialog(); return; }
-    var def = sameMonthReport(st) || HIST[0], key = hk(def.y, def.m), pick = {}, shift = true, showAll = false;
+    var def = sameMonthReport(st) || HIST[0], cur = { y: def.y, m: def.m }, pick = {}, shift = true, showAll = false;
     var draw = function () {
-      var rep = histFind(key);
-      $('pkTitle').textContent = '작년 같은 달에서 가져오기';
-      $('pkDesc').textContent = '가져올 항목을 체크하세요. 가져온 항목은 ‘확인 필요’ 표시가 붙으니 날짜·인원을 이번 달에 맞게 고치면 됩니다.';
+      var key = hk(cur.y, cur.m), rep = histFind(key);
+      $('pkTitle').textContent = '지난 보고서에서 가져오기';
+      $('pkDesc').textContent = '◀ ▶로 달을 넘겨 아무 달 보고서나 골라 가져올 수 있습니다. 가져온 항목은 ‘확인 필요’ 표시가 붙으니 날짜·인원을 이번 달에 맞게 고치면 됩니다.';
       var b = $('pkBody'); b.innerHTML = '';
-      var sel = h('select', { 'aria-label': '볼 보고서', onchange: function () { key = this.value; pick = {}; draw(); } });
-      HIST.forEach(function (r) { sel.appendChild(h('option', { value: hk(r.y, r.m), text: ymText(r.y, r.m) + (r.m === st.month ? ' · 같은 달' : '') })); });
-      sel.value = key;
-      b.appendChild(h('div', { class: 'row' }, h('span', { class: 'lbl', text: '보고서' }), sel,
+      b.appendChild(h('div', { class: 'row' }, h('span', { class: 'lbl', text: '보고서' }),
+        ymPicker(cur, function (v) { cur = v; pick = {}; draw(); }, { baseYear: st.year }),
         h('label', { class: 'lbl', style: 'display:flex;gap:6px;align-items:center' }, h('input', { type: 'checkbox', checked: shift, onchange: function () { shift = this.checked; } }), '연도를 올해로 바꾸고 요일 다시 계산')));
+      var f = $('pkFoot');
+      if (!rep) {
+        b.appendChild(h('div', { class: 'empty', text: cur.y + '년 ' + cur.m + '월호 보고서가 아직 없습니다.' }));
+        b.appendChild(h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', text: '보고서(.hwpx) 파일에서 가져오기', onclick: function () { $('dlgPick').close(); histImportDialog(); } })));
+        f.innerHTML = ''; f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } }));
+        return;
+      }
       var list = rep.items.filter(function (x) { return x.sec === sec; });
       var part = UI.view === 'lead' ? null : st.part;
       var mine = part ? list.filter(function (x) { return x.part === part; }) : list;
@@ -1063,20 +1538,87 @@
     f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } }));
     $('dlgPick').showModal();
   }
+  /* 한글 보고서(.hwpx)에서 골라 ‘자주 쓰는 업무’에 넣기 */
+  function libImportFromHwpx(done) {
+    pickFiles('.hwpx', true, function (fs) {
+      var found = [], bad = [];
+      fs.reduce(function (p, f) {
+        return p.then(function () {
+          return readBuf(f).then(importHwpx).then(function (r) {
+            var ym = r.meta.year && r.meta.month ? r.meta.year + '년 ' + r.meta.month + '월' : f.name;
+            r.items.forEach(function (it) {
+              if (!String(it.title || '').trim()) return;
+              found.push({ it: it, src: ym, sec: it.sec === 'plan' ? '계획' : '결과' });
+            });
+          }).catch(function (e) { bad.push(f.name + ' (' + e.message + ')'); });
+        });
+      }, Promise.resolve()).then(function () {
+        if (bad.length) toast('못 읽은 파일: ' + bad.join(' · '));
+        if (!found.length) { if (!bad.length) toast('이 파일에서 「' + DEPT + '」 항목을 찾지 못했습니다'); return; }
+        /* 같은 제목은 마지막에 읽은 것 하나만 */
+        var byKey = {}, order = [];
+        found.forEach(function (x) { var k = norm(x.it.title); if (!byKey[k]) order.push(k); byKey[k] = x; });
+        var list = order.map(function (k) { return byKey[k]; });
+        var pick = {}, partF = '', q = '';
+        var draw = function () {
+          $('pkTitle').textContent = '한글 파일에서 자주 쓰는 업무 가져오기';
+          $('pkDesc').textContent = '「' + DEPT + '」 항목 ' + list.length + '건을 찾았습니다. 매달 반복하는 업무만 골라 넣으세요. 같은 제목이 이미 있으면 새 내용으로 바뀝니다.';
+          var b = $('pkBody'); b.innerHTML = '';
+          var parts = []; list.forEach(function (x) { var p = x.it.part || ''; if (parts.indexOf(p) < 0) parts.push(p); });
+          var ps = h('select', { 'aria-label': '파트로 거르기', onchange: function () { partF = this.value; draw(); } }, h('option', { value: '', text: '모든 파트' }));
+          parts.forEach(function (p) { ps.appendChild(h('option', { value: p, text: p || '파트 없음' })); }); ps.value = partF;
+          var qi = h('input', { type: 'search', id: 'libImpQ', placeholder: '제목으로 찾기', value: q, oninput: function () { q = this.value; var pos = this.selectionStart; draw(); var n = $('libImpQ'); n.focus(); n.setSelectionRange(pos, pos); } });
+          var vis = list.filter(function (x) { return (!partF || (x.it.part || '') === partF) && (!q || norm(x.it.title).indexOf(norm(q)) >= 0); });
+          var allOn = vis.length > 0 && vis.every(function (x) { return pick[norm(x.it.title)]; });
+          b.appendChild(h('div', { class: 'row', style: 'margin-bottom:8px' }, ps, qi,
+            h('button', { type: 'button', class: 'btn sm', text: allOn ? '보이는 것 모두 해제' : '보이는 것 모두 선택', onclick: function () { vis.forEach(function (x) { var k = norm(x.it.title); if (allOn) delete pick[k]; else pick[k] = x; }); draw(); } })));
+          if (!vis.length) b.appendChild(h('div', { class: 'empty', text: '조건에 맞는 항목이 없습니다.' }));
+          vis.forEach(function (x, idx) {
+            var k = norm(x.it.title), id = 'li' + idx, has = LIB.some(function (u) { return norm(u.title) === k; });
+            b.appendChild(h('label', { class: 'pick', for: id },
+              h('input', { type: 'checkbox', id: id, checked: !!pick[k], onchange: function () { if (this.checked) pick[k] = x; else delete pick[k]; upd(); } }),
+              h('span', { class: 'pt', text: x.it.title }), h('span', { class: 'chip part', text: x.it.part || '파트 없음' }),
+              h('span', { class: 'lbl', text: x.src + ' ' + x.sec }), has ? h('span', { class: 'chip warn', text: '이미 있음' }) : null));
+          });
+          var f = $('pkFoot'); f.innerHTML = '';
+          var go = h('button', { type: 'button', class: 'btn pri', id: 'btnLibImpGo', onclick: function () {
+            var keys = Object.keys(pick); if (!keys.length) return;
+            var add = 0, chg = 0, today = new Date().toISOString().slice(0, 10);
+            keys.forEach(function (k) {
+              var it = pick[k].it;
+              var entry = { id: MR.uid(), title: String(it.title).trim(), part: it.part || (SET.parts[0] || ''), type: it.type, blocks: MR.clone(it.blocks || []), savedAt: today };
+              var dup = LIB.filter(function (u) { return norm(u.title) === k; })[0];
+              if (dup) { entry.id = dup.id; LIB[LIB.indexOf(dup)] = entry; chg++; } else { LIB.push(entry); add++; }
+            });
+            saveLib(); $('dlgPick').close();
+            toast('자주 쓰는 업무에 넣었습니다: 새로 ' + add + '건' + (chg ? ', 바꿈 ' + chg + '건' : ''));
+            if (done) done(add + chg);
+          } });
+          var upd = function () { var n = Object.keys(pick).length; go.textContent = '선택한 ' + n + '건 넣기'; go.disabled = !n; };
+          f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); if (done) done(0); } })); f.appendChild(go);
+          upd();
+        };
+        draw(); if (!$('dlgPick').open) $('dlgPick').showModal();
+      });
+    });
+  }
   function pickFromLib(st, sec) {
-    var part = UI.view === 'lead' ? null : st.part, all = !part, pick = {};
+    fixLib();
+    var part = UI.view === 'lead' ? null : st.part, pick = {};
+    var all = !part || !LIB.some(function (u) { return u.part === part; });
     var draw = function () {
       $('pkTitle').textContent = '자주 쓰는 업무에서 가져오기';
-      $('pkDesc').textContent = '매달 반복하는 업무를 골라 넣습니다. 편집 화면의 ‘자주 쓰는 업무로 저장’을 누르면 여기에 쌓입니다.';
+      $('pkDesc').textContent = '매달 반복하는 업무를 골라 넣습니다. 편집 화면의 ‘자주 쓰는 업무로 저장’이나 아래 ‘한글 파일에서 가져오기’로 쌓입니다.';
       var b = $('pkBody'); b.innerHTML = '';
       if (part) b.appendChild(h('label', { class: 'lbl', style: 'display:flex;gap:6px;align-items:center' }, h('input', { type: 'checkbox', checked: all, onchange: function () { all = this.checked; draw(); } }), '다른 파트 업무도 보기'));
       var list = LIB.filter(function (u) { return all || u.part === part; });
-      if (!list.length) b.appendChild(h('div', { class: 'empty', text: '저장된 업무가 없습니다. 항목을 쓴 뒤 편집 화면 아래 ‘자주 쓰는 업무로 저장’을 누르면 다음 달부터 여기서 고를 수 있습니다.' }));
-      list.forEach(function (u) {
-        var id = 'lb' + u.id;
+      var other = LIB.length - list.length;
+      if (!list.length) b.appendChild(h('div', { class: 'empty', text: '저장된 업무가 없습니다. 아래 ‘한글 파일(.hwpx)에서 가져오기’로 과거 보고서에서 골라 넣거나, 편집 화면의 ‘자주 쓰는 업무로 저장’을 누르세요.' }));
+      list.forEach(function (u, idx) {
+        var id = 'lb' + idx + '_' + String(u.id).replace(/[^\w-]/g, '_');
         b.appendChild(h('label', { class: 'pick', for: id },
           h('input', { type: 'checkbox', id: id, checked: !!pick[u.id], onchange: function () { if (this.checked) pick[u.id] = u; else delete pick[u.id]; upd(); } }),
-          h('span', { class: 'pt', text: u.title }), h('span', { class: 'chip part', text: u.part }), h('span', { class: 'lbl', text: u.savedAt || '' })));
+          h('span', { class: 'pt', text: u.title }), h('span', { class: 'chip part', text: u.part || '파트 없음' }), h('span', { class: 'lbl', text: u.savedAt || '' })));
       });
       var f = $('pkFoot'); f.innerHTML = '';
       var go = h('button', { type: 'button', class: 'btn pri', onclick: function () {
@@ -1085,6 +1627,7 @@
         touch(); $('dlgPick').close(); render(); toast(l.length + '건을 넣었습니다. 날짜·인원을 이번 달 내용으로 고치세요');
       } });
       var upd = function () { var n = Object.keys(pick).length; go.textContent = '선택한 ' + n + '건 넣기'; go.disabled = !n; };
+      f.appendChild(h('button', { type: 'button', class: 'btn', id: 'btnPickLibHwpx', text: '📄 한글 파일(.hwpx)에서 가져오기', onclick: function () { libImportFromHwpx(function () { if (!$('dlgPick').open) $('dlgPick').showModal(); fixLib(); pick = {}; draw(); }); } }));
       f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } })); f.appendChild(go);
       upd();
     };
@@ -1120,30 +1663,36 @@
     return box;
   }
   function step4(wz) {
-    stepHead(wz, '4. 확인하고 제출하세요', '빠진 것을 확인한 뒤 ‘제출하기’를 누르면 파일 1개가 내려받아집니다. 그 파일을 팀장에게 보내면 끝입니다.');
+    stepHead(wz, '4. 확인하고 제출하세요', '빠진 것을 확인한 뒤 ‘제출하기’를 누르면 한글 파일(.hwpx) 1개가 저장됩니다. 그 파일을 팀장에게 보내면 끝입니다.');
     var list = staffIssues();
     wz.appendChild(h('div', { class: 'panel', style: 'padding:16px 18px;display:flex;flex-direction:column;gap:10px' }, h('b', { text: '빠진 것 확인' }), checkList(list, S, goStep)));
     var fname = submitName();
     var errs = list.filter(function (x) { return x.level === 'error'; }).length;
     wz.appendChild(h('div', { class: 'panel', style: 'padding:18px;display:flex;flex-direction:column;gap:12px' },
       h('div', { class: 'row' },
-        h('button', { type: 'button', class: 'btn pri lg', id: 'btnSubmit', text: '제출하기', onclick: function () { doSubmit(errs); } }),
-        h('span', { class: 'lbl', text: '내려받을 파일: ' + fname })),
+        h('button', { type: 'button', class: 'btn pri lg', id: 'btnSubmit', text: '제출하기 (한글 파일 저장)', onclick: function () { doSubmit(errs); } }),
+        h('span', { class: 'lbl', text: '저장할 파일: ' + fname })),
       S.submittedAt ? h('div', { class: 'notice ok', text: '마지막 제출 파일: ' + S.submittedAt.replace('T', ' ').slice(0, 16) + ' — 고친 뒤 다시 제출하면 팀장 쪽에서는 새 파일로 바뀝니다.' }) : null,
       h('div', { class: 'lbl', text: '제출 파일은 메신저 첨부나 공유 폴더로 팀장에게 보내세요. 팀장 화면에 끌어다 놓으면 자동으로 합쳐집니다.' })));
     var pv = h('div', { class: 'previewwrap' }); pv.appendChild(paper(sanitized(S), { part: S.part }));
     wz.appendChild(h('div', { class: 'panel', style: 'padding:16px 18px;display:flex;flex-direction:column;gap:10px' }, h('b', { text: '미리보기 (내 파트만)' }), pv));
   }
-  function submitName() { return S.year + '년 ' + S.month + '월_' + S.part + '.월보'; }
+  function submitName() { return S.year + '년 ' + S.month + '월 월간업무보고_' + S.part + '(' + DEPT + ').hwpx'; }
   function doSubmit(errs) {
     var go = errs ? confirmBox('오류가 남아 있습니다', '날짜·요일 오류 등 ' + errs + '건이 있습니다. 그래도 제출할까요? (빨간 줄을 누르면 바로 고칠 수 있습니다)', '그래도 제출', '고치러 가기') : Promise.resolve(true);
     go.then(function (ok) {
       if (!ok) return;
       var o = { app: 'jangan-monthly-report', version: 1, kind: 'submit', dept: DEPT, year: S.year, month: S.month, reportDate: '', part: S.part, savedAt: new Date().toISOString(), carry: S.carry,
         items: S.items.map(function (i) { var c = sanitizeItem(i); c.part = S.part; return c; }) };
-      download(submitName(), new Blob([JSON.stringify(o, null, 1)], { type: 'application/json' }));
-      S.submittedAt = new Date().toISOString(); saveStaffNow(); render();
-      toast('제출 파일을 만들었습니다: ' + submitName() + ' — 팀장에게 보내세요');
+      var st = sanitized(S); st.dept = DEPT; var fname = submitName();
+      return buildHwpxBlob(st, o).then(function (blob) {
+        return saveFile(fname, blob, '.hwpx', '한글 문서(HWPX)').then(function (how) {
+          if (how === 'cancel') { toast('저장을 취소했습니다'); return; }
+          S.submittedAt = new Date().toISOString(); saveStaffNow(); render();
+          saveResultBox(fname, blob, how, '이 한글 파일(.hwpx)을 메신저나 공유 폴더로 팀장에게 보내세요. 한글에서 열어 볼 수도 있습니다.');
+        });
+      });
+    }).catch(function (err) { toast('만들기 실패: ' + err.message);
     });
   }
 
@@ -1224,15 +1773,15 @@
       h('button', { type: 'button', onclick: goto('panelOrder') }, h('b', { text: '2' }), ' 순서 정리'),
       h('button', { type: 'button', onclick: goto('panelMake') }, h('b', { text: '3' }), ' 확인하고 만들기')));
     wrap.appendChild(h('div', { class: 'leadsum notice ' + (!L.items.length ? 'info' : waitParts.length ? 'info' : 'ok') },
-      !L.items.length ? '아직 받은 내용이 없습니다. 아래 ‘1. 제출 파일 모으기’에 직원들이 보낸 .월보 파일을 끌어다 놓으세요.'
+      !L.items.length ? '아직 받은 내용이 없습니다. 아래 ‘1. 제출 파일 모으기’에 직원들이 보낸 제출 파일(.hwpx)을 끌어다 놓으세요.'
         : allParts.length > 1 ? allParts.length + '개 파트 중 ' + inParts.length + '개 들어왔습니다.' + (waitParts.length ? ' 아직 없는 파트: ' + waitParts.join(', ') : ' 모두 들어왔습니다. 순서를 확인하고 만들면 됩니다.')
           : '내용이 들어왔습니다. 순서를 확인하고 만들면 됩니다.'));
 
     /* 2. 제출 파일 받기 */
     var drop = h('div', { class: 'drop', id: 'dropZone' },
-      h('b', { text: '직원들이 보낸 제출 파일(.월보)을 여기에 끌어다 놓으세요' }),
-      h('span', { class: 'lbl', text: '여러 개를 한꺼번에 놓아도 됩니다. 같은 파트를 다시 놓으면 새 파일 내용으로 바뀝니다. 예전 도구의 .json 파트 파일도 됩니다.' }),
-      h('button', { type: 'button', class: 'btn', text: '파일 고르기', onclick: function () { pickFiles('.월보,.json', true, receiveFiles); } }));
+      h('b', { text: '직원들이 보낸 제출 파일(.hwpx)을 여기에 끌어다 놓으세요' }),
+      h('span', { class: 'lbl', text: '여러 개를 한꺼번에 놓아도 됩니다. 같은 파트를 다시 놓으면 새 파일 내용으로 바뀝니다. 예전 방식의 .월보·.json 파일도 됩니다.' }),
+      h('button', { type: 'button', class: 'btn', text: '파일 고르기', onclick: function () { pickFiles('.hwpx,.월보,.json', true, receiveFiles); } }));
     ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
     ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
     drop.addEventListener('drop', function (e) { var fs = Array.prototype.slice.call(e.dataTransfer.files || []); if (fs.length) receiveFiles(fs); });
@@ -1302,7 +1851,7 @@
         h('button', { type: 'button', class: 'btn lg', text: '미리보기', onclick: function () { showPreview(L); } }),
         h('button', { type: 'button', class: 'btn pri lg', id: 'btnExport', text: 'HWPX 만들기', onclick: doExport }),
         h('button', { type: 'button', class: 'btn lg', id: 'btnDist', text: '다음 달 배포판 만들기', onclick: makeDist })),
-      h('p', { class: 'lbl', text: '‘다음 달 배포판’은 이번 달 계획이 들어간 배포 자료(.js)를 만듭니다. 웹 폴더의 js/dist-data.js 에 반영하면 다음 달 ‘지난달 결과’ 단계에 이 계획이 바로 카드로 나옵니다.' }),
+      h('p', { class: 'lbl', text: '‘다음 달 배포판’은 이번 달 계획이 들어간 ' + (SINGLE ? '새 HTML 파일' : '배포 자료(.js)') + '을 만듭니다. ' + (SINGLE ? '직원들에게 이 파일을 나눠 주면' : '웹 폴더의 js/dist-data.js 에 반영하면') + ' 다음 달 ‘지난달 결과’ 단계에 이 계획이 바로 카드로 나옵니다.' }),
       other));
     app.appendChild(wrap);
   }
@@ -1354,7 +1903,7 @@
     L.received[part] = { at: new Date().toISOString(), file: fileName, plan: items.filter(function (i) { return i.sec === 'plan'; }).length, result: items.filter(function (i) { return i.sec === 'result'; }).length };
   }
   function receiveFiles(fs) {
-    Promise.all(fs.map(function (f) { return readText(f).then(parseJson).then(function (o) { return { f: f, o: o }; }, function (e) { return { f: f, err: e }; }); })).then(function (list) {
+    Promise.all(fs.map(function (f) { return readSubmitFile(f).then(function (o) { return { f: f, o: o }; }, function (e) { return { f: f, err: e }; }); })).then(function (list) {
       var bad = list.filter(function (x) { return x.err; }), good = list.filter(function (x) { return !x.err; });
       var diff = good.filter(function (x) { return x.o.year !== L.year || x.o.month !== L.month; });
       var go;
@@ -1400,6 +1949,18 @@
       }).catch(function (e) { toast('읽을 수 없습니다: ' + e.message); });
     });
   }
+  var SUBMIT_ENTRY = 'Preview/submit-data.json';
+  function buildHwpxBlob(st, embed) {
+    var bin = atob(TPL.basePkg), u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return JSZip.loadAsync(u8).then(function (z) {
+      z.file('Contents/section0.xml', MR.buildSection(TPL, st));
+      z.file('Preview/PrvText.txt', MR.previewText(st));
+      if (embed) z.file(SUBMIT_ENTRY, JSON.stringify(embed));
+      z.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
+      return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/hwp+zip' });
+    });
+  }
   function doExport() {
     var st = sanitized(L); st.dept = DEPT;
     var issues = MR.validate(st), e = issues.filter(function (x) { return x.level === 'error'; }).length;
@@ -1407,20 +1968,30 @@
     var go = e ? confirmBox('오류가 있습니다', '날짜·요일 오류 등 ' + e + '건이 남아 있습니다. 그대로 만들까요?', '그대로 만들기') : Promise.resolve(true);
     go.then(function (ok) {
       if (!ok) return;
-      var bin = atob(TPL.basePkg), u8 = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      return JSZip.loadAsync(u8).then(function (z) {
-        z.file('Contents/section0.xml', MR.buildSection(TPL, st));
-        z.file('Preview/PrvText.txt', MR.previewText(st));
-        z.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
-        return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/hwp+zip' });
-      }).then(function (blob) {
-        download(L.year + '년 ' + L.month + '월 월간업무보고(' + DEPT + ').hwpx', blob);
-        addHistory({ y: L.year, m: L.month, items: st.items.map(plainCopy) });
-        L.exportedAt = new Date().toISOString(); saveLead();
-        toast('HWPX를 만들었습니다. 이 PC의 과거 보고서에도 보관했습니다. 다음은 ‘다음 달 배포판 만들기’');
+      return buildHwpxBlob(st).then(function (blob) {
+        var fname = L.year + '년 ' + L.month + '월 월간업무보고(' + DEPT + ').hwpx';
+        return saveFile(fname, blob, '.hwpx', '한글 문서(HWPX)').then(function (how) {
+          if (how === 'cancel') { toast('저장을 취소했습니다'); return; }
+          addHistory({ y: L.year, m: L.month, items: st.items.map(plainCopy) });
+          L.exportedAt = new Date().toISOString(); saveLead();
+          saveResultBox(fname, blob, how);
+        });
       });
     }).catch(function (err) { toast('만들기 실패: ' + err.message); });
+  }
+  function saveResultBox(fname, blob, how, nextMsg) {
+    var d = $('dlgSave'), b = $('svBody'); b.innerHTML = '';
+    $('svMsg').textContent = how === 'picker' ? '선택한 위치에 저장했습니다. 아래 파일 이름이 맞는지 확인하세요.' : '내려받기를 시작했습니다. 다운로드 폴더에 아래 이름의 파일이 있는지 확인하세요.';
+    var url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+    b.appendChild(h('div', { class: 'panel' }, h('div', { class: 'lbl', text: '파일 이름' }), h('b', { text: fname, style: 'word-break:break-all' })));
+    b.appendChild(h('p', { class: 'lbl', text: '파일이 없거나 이름·확장자가 다르면 아래 버튼을 누르세요. 그래도 안 되면 버튼 위에서 마우스 오른쪽 → ‘다른 이름으로 링크 저장’을 고르고 파일 이름 끝이 .hwpx인지 확인하세요.' }));
+    var link = h('a', { class: 'btn pri', href: url, download: fname, text: '⬇ ' + '.hwpx 파일 다시 받기' });
+    b.appendChild(h('div', { class: 'row' }, link,
+      window.showSaveFilePicker ? h('button', { type: 'button', class: 'btn', text: '저장 위치 직접 고르기', onclick: function () { saveFile(fname, blob, '.hwpx', '한글 문서(HWPX)').then(function (r) { if (r === 'picker') toast('저장했습니다'); }); } }) : null,
+      h('button', { type: 'button', class: 'btn', text: '파일 이름 복사', onclick: function () { try { navigator.clipboard.writeText(fname).then(function () { toast('복사했습니다'); }); } catch (e) { toast('복사할 수 없습니다'); } } })));
+    b.appendChild(h('p', { class: 'lbl', text: nextMsg || '다음 단계는 ‘다음 달 배포판 만들기’입니다.' }));
+    $('svClose').onclick = function () { d.close(); setTimeout(function () { URL.revokeObjectURL(url); }, 60000); };
+    d.showModal();
   }
   function makeDist() {
     var st = sanitized(L);
@@ -1431,6 +2002,15 @@
     hist.sort(function (a, b) { return (b.y * 12 + b.m) - (a.y * 12 + a.m); });
     hist = hist.slice(0, 24);
     var embed = { app: 'jangan-monthly-report-dist', version: 2, dept: DEPT, year: nm.y, month: nm.m, base: { y: L.year, m: L.month }, createdAt: new Date().toISOString(), hist: hist, settings: SET, library: LIB };
+    if (SINGLE) {
+      var keep = EMBEDS.filter(function (e) { return (e.dept || DEF_DEPT) !== DEPT; }).concat([embed]);
+      var data = keep.map(function (e) { return '(window.EASY_EMBEDS = window.EASY_EMBEDS || []).push(' + JSON.stringify(e).replace(/</g, '\\u003c') + ');'; }).join('\n');
+      var html = withShared(SELF, SHARED).replace(/<script id="easyDist">[\s\S]*?<\/script>/, function () { return '<script id="easyDist">window.EASY_SINGLE = true;\n' + data + '\n<\/script>'; });
+      var fn = '월간업무보고_쉬운작성_' + DEPT + '_' + nm.y + '년' + nm.m + '월호.html';
+      download(fn, new Blob([html], { type: 'text/html;charset=utf-8' }));
+      confirmBox('다음 달 배포판을 만들었습니다', '내려받은 「' + fn + '」을 ' + DEPT + ' 직원들에게 나눠 주세요. 이 파일을 열면 ' + nm.m + '월호 ‘지난달 결과’ 카드가 바로 나옵니다. 이전 달 파일은 쓰지 않도록 안내해 주세요.', '알겠습니다', '닫기');
+      return;
+    }
     var js = '/* 월간업무보고 쉬운 작성 — ' + DEPT + ' ' + nm.y + '년 ' + nm.m + '월호 배포 자료 (' + L.year + '년 ' + L.month + '월 계획 포함) */\n(window.EASY_EMBEDS = window.EASY_EMBEDS || []).push(' + JSON.stringify(embed).replace(/</g, '\\u003c') + ');\n';
     download('dist-data_' + DEPT + '.js', new Blob([js], { type: 'text/javascript;charset=utf-8' }));
     confirmBox('배포 자료를 만들었습니다', '내려받은 「dist-data_' + DEPT + '.js」를 웹 폴더의 js/dist-data.js 에 반영하세요. 우리 부서 전용 웹이면 이 파일 내용으로 바꾸고, 공사 공용 웹이면 설정의 ‘배포 자료 합치기’로 다른 부서 자료와 하나로 만든 뒤 바꿉니다. 그러면 ' + DEPT + ' 직원이 같은 주소를 열 때 ' + nm.m + '월호 ‘지난달 결과’ 카드가 자동으로 나옵니다.', '알겠습니다', '닫기');
@@ -1481,11 +2061,12 @@
             if (!ok) return; DEPTCFG.custom = DEPTCFG.custom.filter(function (d) { return d !== DEPT; }); DEPTCFG.cur = null; saveKey(DEPT_KEY, DEPTCFG); UI.view = 'start'; render();
           });
         } }) : null)));
-    v.appendChild(h('div', { class: 'panel' }, h('h2', { text: '과거 보고서 가져오기' }),
-      h('p', { class: 'desc', text: '공사 전체 월간업무보고(.hwpx)를 여러 개 고르면, 그 안에서 「' + DEPT + '」 부분만 골라 이 PC에 보관합니다. ‘작년 같은 달에서’와 지난달 카드에 쓰입니다.' + (DEPT === DEF_DEPT ? ' (장안구민회관은 2024~2026년 보고서가 이미 들어 있습니다.)' : '') }),
+    v.appendChild(sharedPanel());
+    v.appendChild(h('div', { class: 'panel' }, h('h2', { text: '이 PC에만 과거 보고서 추가 (공용 자료에 없는 달)' }),
+      h('p', { class: 'desc', text: '공사 전체 월간업무보고(.hwpx)를 여러 개 고르면, 그 안에서 「' + DEPT + '」 부분만 골라 이 PC에 보관합니다. ‘지난 보고서에서’와 지난달 카드에 쓰입니다.' + (DEPT === DEF_DEPT ? ' (장안구민회관은 2024~2026년 보고서가 이미 들어 있습니다.)' : '') }),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', text: '보고서(.hwpx) 고르기', onclick: function () { pickFiles('.hwpx', true, function (fs) { importHistoryFiles(fs).then(function () { render(); }); }); } }),
         h('span', { class: 'lbl', text: '지금 보관된 보고서: ' + (HIST_READY ? HIST.length + '개월분' : '불러오는 중') }))));
-    v.appendChild(h('div', { class: 'panel' }, h('h2', { text: '배포 자료 합치기 (공사 공용 웹 관리자용)' }),
+    if (!SINGLE) v.appendChild(h('div', { class: 'panel' }, h('h2', { text: '배포 자료 합치기 (공사 공용 웹 관리자용)' }),
       h('p', { class: 'desc', text: '각 부서 팀장이 만든 dist-data_부서.js 파일을 한꺼번에 고르면, 부서별 최신 자료만 남겨 dist-data.js 하나로 합칩니다. 이 파일로 웹 폴더의 js/dist-data.js 를 바꾸세요.' }),
       h('button', { type: 'button', class: 'btn', text: '배포 자료(.js) 고르기', onclick: function () { pickFiles('.js', true, mergeDist); } })));
     var tb = h('table', { class: 'libtbl' }, h('tr', null, h('th', { text: '자주 쓰는 업무(제목)' }), h('th', { text: '파트' }), h('th', { text: '내용' }), h('th', { text: '저장일' }), h('th', { text: '' })));
@@ -1501,7 +2082,8 @@
         } }))));
     });
     v.appendChild(h('div', { class: 'panel' }, h('h2', { text: '자주 쓰는 업무' }),
-      h('p', { class: 'desc', text: '편집 화면의 ‘자주 쓰는 업무로 저장’으로 쌓입니다. 3단계 ‘자주 쓰는 업무에서’로 불러 씁니다.' }),
+      h('p', { class: 'desc', text: '편집 화면의 ‘자주 쓰는 업무로 저장’이나 과거 한글 보고서(.hwpx)에서 골라 넣어 쌓습니다. 3단계 ‘자주 쓰는 업무에서’로 불러 씁니다.' }),
+      h('div', { class: 'row', style: 'margin-bottom:10px' }, h('button', { type: 'button', class: 'btn', id: 'btnLibHwpx', text: '📄 한글 파일(.hwpx)에서 가져오기', onclick: function () { libImportFromHwpx(function () { render(); }); } })),
       LIB.length ? h('div', { style: 'overflow-x:auto' }, tb) : h('p', { class: 'lbl', text: '아직 저장한 업무가 없습니다.' })));
     var linesOf = function (t) { return String(t).split(/[\n,]/).map(function (x) { return x.trim(); }).filter(Boolean); };
     var rows = h('div');
@@ -1554,7 +2136,7 @@
       { sel: '#deptBar', title: '내 부서', text: '부서가 맞는지 확인하세요. 파트·자주 쓰는 업무·과거 보고서는 부서마다 따로 저장됩니다. 다르면 ‘부서 바꾸기’를 누르세요.' },
       { sel: '#roleStaff', title: '직원은 여기', text: '내 파트 내용만 4단계로 씁니다. 다른 파트나 보고서 전체 모양은 신경 쓰지 않아도 됩니다.' },
       { sel: '#roleLead', title: '팀장은 여기', text: '직원들이 보낸 제출 파일을 끌어다 놓으면 합쳐지고, 순서 정리 후 HWPX 보고서를 만듭니다.' },
-      { sel: null, title: '직원 작성 순서 (4단계)', text: '① 보고월·파트 고르기 → ② 지난달 계획 카드마다 ‘예정대로 함 / 변경됨 / 취소’ → ③ 이번 달 계획 넣기 (작년 같은 달 · 자주 쓰는 업무 · 새로 쓰기) → ④ 확인 후 ‘제출하기’' },
+      { sel: null, title: '직원 작성 순서 (4단계)', text: '① 보고월·파트 고르기 → ② 지난달 계획 카드마다 ‘예정대로 함 / 변경됨 / 취소’ (◀ ▶로 다른 달 보고서도 볼 수 있음) → ③ 이번 달 계획 넣기 (지난 보고서에서 · 자주 쓰는 업무 · 새로 쓰기) → ④ 확인 후 ‘제출하기’' },
       { sel: '#saveState', title: '저장은 자동', text: '입력하는 즉시 이 PC에 저장됩니다. 창을 닫았다 열어도 그대로 이어서 쓸 수 있습니다.' },
       { sel: '#btnTour', title: '다시 보려면', text: '언제든 ‘둘러보기’를 누르면 지금 화면에 맞는 안내가 다시 나옵니다.' }
     ];
@@ -1568,9 +2150,9 @@
   }
   function leadTour() {
     return [
-      { sel: '#dropZone', title: '제출 파일 놓기', text: '직원들이 보낸 .월보 파일을 여기에 끌어다 놓으세요. 파트별 제출 현황이 아래 표에 나옵니다.' },
+      { sel: '#dropZone', title: '제출 파일 놓기', text: '직원들이 보낸 제출 파일(.hwpx)을 여기에 끌어다 놓으세요. 파트별 제출 현황이 아래 표에 나옵니다.' },
       { sel: '#btnExport', title: 'HWPX 만들기', text: '순서를 정리하고 빠진 것을 확인한 뒤 누르면 한글 보고서가 내려받아집니다.' },
-      { sel: '#btnDist', title: '다음 달 배포판', text: '이번 달 계획이 들어간 배포 자료(.js)를 만들어 웹 폴더의 js/dist-data.js 에 반영하면, 다음 달 ‘지난달 결과’ 카드가 자동으로 나옵니다.' }
+      { sel: '#btnDist', title: '다음 달 배포판', text: SINGLE ? '이번 달 계획이 들어간 새 HTML 파일을 만들어 직원들에게 나눠 주면, 다음 달 ‘지난달 결과’ 카드가 자동으로 나옵니다.' : '이번 달 계획이 들어간 배포 자료(.js)를 만들어 웹 폴더의 js/dist-data.js 에 반영하면, 다음 달 ‘지난달 결과’ 카드가 자동으로 나옵니다.' }
     ];
   }
   var TOUR = null;
@@ -1614,7 +2196,7 @@
   document.addEventListener('keydown', function (e) { if (TOUR && e.key === 'Escape') endTour(); });
   window.addEventListener('resize', function () { if (TOUR) tourShow(); });
   $('btnTour').onclick = function () {
-    if (UI.view === 'staff') startTour(staffTour().concat(UI.step === 2 ? [{ sel: '.choice3', title: '카드마다 하나만', text: '예정대로 했으면 ‘예정대로 함’ 후 숫자만, 일정·내용이 바뀌었으면 ‘변경됨’, 안 했으면 ‘취소’를 누르세요.' }] : UI.step === 3 ? [{ sel: '#planChoices', title: '계획 넣는 세 가지 방법', text: '작년 같은 달 보고서에서 고르거나, 저장해 둔 반복 업무를 넣거나, 새로 쓰세요.' }] : UI.step === 4 ? [{ sel: '#btnSubmit', title: '제출하기', text: '파일 1개가 내려받아집니다. 메신저나 공유 폴더로 팀장에게 보내면 끝입니다.' }] : []));
+    if (UI.view === 'staff') startTour(staffTour().concat(UI.step === 2 ? [{ sel: '.choice3', title: '카드마다 하나만', text: '예정대로 했으면 ‘예정대로 함’ 후 숫자만, 일정·내용이 바뀌었으면 ‘변경됨’, 안 했으면 ‘취소’를 누르세요.' }] : UI.step === 3 ? [{ sel: '#planChoices', title: '계획 넣는 세 가지 방법', text: '지난 보고서에서 고르거나, 저장해 둔 반복 업무를 넣거나, 새로 쓰세요. 지난 보고서는 달을 넘겨 아무 달이나 골라 올 수 있습니다.' }] : UI.step === 4 ? [{ sel: '#btnSubmit', title: '제출하기', text: '파일 1개가 내려받아집니다. 메신저나 공유 폴더로 팀장에게 보내면 끝입니다.' }] : []));
     else if (UI.view === 'lead') startTour(leadTour());
     else { UI.view = 'start'; render(); startTour(startTourSteps()); }
   };
@@ -1639,11 +2221,13 @@
     else if (hadOld) DEPTCFG.cur = DEF_DEPT;                    /* 예전 도구를 쓰던 PC */
     if (DEPTCFG.cur) saveKey(DEPT_KEY, DEPTCFG);
   }
+  sharedInit();
   if (DEPTCFG.cur) loadDept(DEPTCFG.cur); else { SET = defaultSettings(); LIB = []; HIST_READY = true; }
   buildDatalists();
   render();
   $('saveState').textContent = '자동 저장 켜짐';
   if (DEPTCFG.cur && !loadKey(TOUR_KEY, null)) setTimeout(function () { if (UI.view === 'start') startTour(startTourSteps()); }, 500);
   /* 테스트용 진입점 */
-  window.__easy = { pickDept: pickDept, state: function () { return { S: S, L: L, UI: UI, HIST_READY: HIST_READY, HIST: HIST, LIB: LIB, DEPT: DEPT, SET: SET, EMBED: EMBED }; } };
+  window.__easy = { pickDept: pickDept, state: function () { return { S: S, L: L, UI: UI, HIST_READY: HIST_READY, HIST: HIST, LIB: LIB, DEPT: DEPT, SET: SET, EMBED: EMBED, SHARED: SHARED, SHARED_FORK: SHARED_FORK }; }, sharedReady: function () { return SHARED_READY; } };
 })();
+
