@@ -1217,7 +1217,14 @@
       ms.value = keep;
     };
     fill(); ms.value = cur.m;
-    var fire = function () { onChange({ y: +ys.value, m: +ms.value }); };
+    var chip = h('span', { class: 'chip' });
+    var updChip = function () {
+      var has = !!histFind(hk(+ys.value, +ms.value));
+      chip.className = 'chip' + (has ? ' ok' : '');
+      chip.textContent = has ? '자료 있음' : '자료 없음';
+    };
+    updChip();
+    var fire = function () { updChip(); onChange({ y: +ys.value, m: +ms.value }); };
     ys.onchange = function () { fill(); fire(); };
     ms.onchange = fire;
     var shift = function (d) {
@@ -1228,7 +1235,7 @@
       h('button', { type: 'button', class: 'btn sm', 'aria-label': '한 달 앞', title: '한 달 앞', text: '◀', onclick: function () { shift(-1); } }),
       ys, ms,
       h('button', { type: 'button', class: 'btn sm', 'aria-label': '한 달 뒤', title: '한 달 뒤', text: '▶', onclick: function () { shift(1); } }),
-      histFind(hk(+ys.value, +ms.value)) ? h('span', { class: 'chip ok', text: '자료 있음' }) : h('span', { class: 'chip', text: '자료 없음' }));
+      chip);
   }
   function step2(wz) {
     var sel = prevSel(), def = isPrevDefault(sel), dm = prevDefaultYM();
