@@ -1140,6 +1140,7 @@ var TPL = {"cover":"<hp:p id=\"2764991984\" paraPrIDRef=\"1\" styleIDRef=\"0\" p
     try {
       if (tag && sessionStorage.getItem('mrsync') === tag) return;
       if (tag) sessionStorage.setItem('mrsync', tag);
+      sessionStorage.setItem('mrsyncView', UI.view || '');   /* 새로 고친 뒤에도 보던 화면으로 돌아오게 */
     } catch (e) {}
     setTimeout(function () { location.reload(); }, 700);
   }
@@ -3435,6 +3436,10 @@ var TPL = {"cover":"<hp:p id=\"2764991984\" paraPrIDRef=\"1\" styleIDRef=\"0\" p
   sharedInit();
   if (DEPTCFG.cur) loadDept(DEPTCFG.cur); else { SET = defaultSettings(); LIB = []; HIST_READY = true; }
   buildDatalists();
+  try {
+    var vv = sessionStorage.getItem('mrsyncView');
+    if (vv === 'set') { UI.view = 'set'; UI.settingsFrom = 'start'; sessionStorage.removeItem('mrsyncView'); }
+  } catch (e) {}
   render();
   $('saveState').textContent = '자동 저장 켜짐';
   /* 서버 자료가 더 새로우면 이 기기 자료를 바꿈. 서버에 닿지 않으면 이 기기 자료로 그대로 씁니다. */
