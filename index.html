@@ -1067,12 +1067,13 @@ var TPL = {"cover":"<hp:p id=\"2764991984\" paraPrIDRef=\"1\" styleIDRef=\"0\" p
     clearTimeout(SYNC_TIMER);
     SYNC_TIMER = setTimeout(function () { syncPush(false); }, ms || 6000);
   }
+  function readyShared() { try { return Promise.resolve(SHARED_READY).catch(function () {}); } catch (e) { return Promise.resolve(); } }
   function syncPull(auto, manual) {
     if (!SYNC.sess) { if (manual) toast('먼저 서버에 로그인해 주세요'); return Promise.resolve(false); }
     if (SYNC_BUSY) return Promise.resolve(false);
     SYNC_BUSY = true;
     if (manual) { SYNC_MSG = '서버 자료를 확인하는 중…'; syncPaint(); }
-    return syncPullRaw().then(function (snap) {
+    return readyShared().then(syncPullRaw).then(function (snap) {
       if (!snap) {
         SYNC_BUSY = false; SYNC_MSG = ''; syncPaint();
         if (manual) toast('서버에 아직 자료가 없습니다. 이 기기 자료를 먼저 올려 두세요');
@@ -1102,7 +1103,7 @@ var TPL = {"cover":"<hp:p id=\"2764991984\" paraPrIDRef=\"1\" styleIDRef=\"0\" p
     if (!SYNC.sess) { if (manual) toast('먼저 서버에 로그인해 주세요'); return Promise.resolve(false); }
     if (SYNC_BUSY) { SYNC_PENDING = true; return Promise.resolve(false); }
     SYNC_BUSY = true; SYNC_MSG = '서버에 올리는 중…'; syncPaint();
-    return syncPullRaw().then(function (remote) {
+    return readyShared().then(syncPullRaw).then(function (remote) {
       var local = syncBuild(false);
       var sameShared = !!(remote && remote.shared && remote.sharedId && SHARED && remote.sharedId === shVer(SHARED).id);
       if (SHARED && (manual || !sameShared)) { local.shared = SHARED; local.sharedId = shVer(SHARED).id; }
