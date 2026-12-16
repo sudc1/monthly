@@ -157,7 +157,7 @@
   }
   /* 공사 전체 월간업무보고(.hwpx) 여러 개에서 내 부서 부분만 과거 보고서로 보관 */
   function importHistoryFiles(files) {
-    var ok = [], bad = [];
+    var ok = [], bad = [], added = [];
     return files.reduce(function (p, f) {
       return p.then(function () {
         return readBuf(f).then(importHwpx).then(function (r) {
@@ -165,11 +165,12 @@
           if (!r.items.length) throw new Error('내 부서 항목이 없습니다');
           if (shHasMonth(r.meta.year, r.meta.month)) throw new Error('공용 자료 제' + SHARED.ver.no + '판에 이미 있는 달이라 넣지 않았습니다');
           addHistory({ y: r.meta.year, m: r.meta.month, items: r.items.map(plainCopy) }); ok.push(r.meta.year + '년 ' + r.meta.month + '월');
+          added.push({ y: r.meta.year, m: r.meta.month });
         }).catch(function (e) { bad.push(f.name + ' (' + e.message + ')'); });
       });
     }, Promise.resolve()).then(function () {
       toast((ok.length ? DEPT + ' 과거 보고서 ' + ok.length + '개를 보관했습니다: ' + ok.join(', ') : '보관한 파일이 없습니다') + (bad.length ? ' / 못 읽은 파일: ' + bad.join(' · ') : ''));
-      return ok.length;
+      return added;
     });
   }
   /* 제출 파일 읽기: .hwpx(제출 자료 내장) / .월보 / .json. 내장 자료가 없는 .hwpx는 본문을 읽어 파트별로 나눔 */
@@ -1258,12 +1259,15 @@
     wz.appendChild(srcRow);
     if (!pool) {
       wz.appendChild(h('div', { class: 'empty' }, h('div', { text: sel.y + '년 ' + sel.m + '월호 ' + DEPT + ' 보고서가 아직 없습니다.' }),
-        h('div', { text: '◀ ▶나 위의 연·월에서 자료가 있는 다른 달을 고르거나, ‘다른 파일에서 ' + sel.m + '월 계획 불러오기’로 그 달 월간업무보고(.hwpx)를 직접 고르세요. 공사 전체 보고서 파일이면 「' + DEPT + '」 부분만 자동으로 가져옵니다. 이번이 첫 달이면 3단계로 넘어가도 됩니다.' })));
+        h('div', { text: '◀ ▶나 위의 연·월에서 자료가 있는 다른 달을 고르거나, ‘다른 파일에서 ' + sel.m + '월 계획 불러오기’로 그 달 월간업무보고(.hwpx)를 직접 고르세요. 공사 전체 보고서 파일이면 「' + DEPT + '」 부분만 자동으로 가져옵니다. 이번이 첫 달이면 3단계로 넘어가도 됩니다.' }),
+        h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { type: 'button', class: 'btn pri', id: 'btnPrevImport', text: sel.m + '월 보고서(.hwpx) 파일에서 가져오기', onclick: function () {
+          pickFiles('.hwpx', true, function (fs) { importHistoryFiles(fs).then(function (added) { if (added && added.length) { var a = added[added.length - 1]; setPrevSel({ y: a.y, m: a.m }); } }); });
+        } }), h('span', { class: 'lbl', text: '공사 전체 보고서(.hwpx)를 고르면 「' + DEPT + '」 부분만 골라 이 PC의 과거 보고서에 보관하고, 그 달을 ‘자료 있음’으로 바꿉니다.' }))));
     } else {
       var mine = pool.items.filter(function (x) { return x.part === S.part; });
       var others = pool.items.filter(function (x) { return x.part !== S.part; });
       var cards = h('div', { class: 'cards' });
-      if (!mine.length) cards.appendChild(h('div', { class: 'notice info', text: S.part + ' 파트로 분류된 지난달 계획이 없습니다. 아래 ‘다른 파트로 분류된 항목’에 내 업무가 있으면 펼쳐서 고르세요.' }));
+      if (!mine.length) cards.appendChild(h('div', { class: 'notice info', text: S.part + ' 파트로 분류된 지난달 계획이 없습니다. 아래 ‘다른 파트로 분류된 지난달 계획’에서 내 업무를 고르면 이 보고서의 ‘' + S.part + '’ 파트 성과로 들어갑니다.' }));
       mine.forEach(function (x, i) { cards.appendChild(carryCard(x, poolKey(pool, x, i))); });
       if (mine.length) {
         var doneN = mine.filter(function (x, i) { return S.carry[poolKey(pool, x, i)]; }).length;
@@ -1279,7 +1283,7 @@
       if (others.length) {
         var picked = others.filter(function (x, i) { return S.carry[poolKey(pool, x, 'o' + i)]; }).length;
         var det = h('details', { class: 'more' }, h('summary', { text: '다른 파트로 분류된 지난달 계획 ' + others.length + '건' + (picked ? ' (고른 것 ' + picked + '건)' : '') + ' — 내 업무가 섞여 있으면 여기서 고르세요' }));
-        if (UI.showOthers) det.open = true;
+        if (UI.showOthers || !mine.length) det.open = true;
         det.addEventListener('toggle', function () { UI.showOthers = det.open; });
         var oc = h('div', { class: 'cards', style: 'margin-top:10px' });
         others.forEach(function (x, i) { oc.appendChild(carryCard(x, poolKey(pool, x, 'o' + i), true)); });
@@ -1480,10 +1484,12 @@
     f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } }));
     $('dlgPick').showModal();
   }
-  function pickFromHist(st, sec) {
+  function pickFromHist(st, sec, startYM) {
     if (!HIST_READY) { toast('과거 보고서를 불러오는 중입니다. 잠시 후 다시 누르세요'); return; }
-    if (!HIST.length) { histImportDialog(); return; }
-    var def = sameMonthReport(st) || HIST[0], cur = { y: def.y, m: def.m }, pick = {}, shift = true, showAll = false;
+    if (!HIST.length) { histImportDialog(function (added) { pickFromHist(st, sec, added[added.length - 1]); }); return; }
+    var def = sameMonthReport(st) || HIST[0];
+    if (startYM) { var startRep = histFind(hk(+startYM.y, +startYM.m)); if (startRep) def = startRep; }
+    var cur = { y: def.y, m: def.m }, pick = {}, shift = true, showAll = false;
     var draw = function () {
       var key = hk(cur.y, cur.m), rep = histFind(key);
       $('pkTitle').textContent = '지난 보고서에서 가져오기';
@@ -1495,7 +1501,7 @@
       var f = $('pkFoot');
       if (!rep) {
         b.appendChild(h('div', { class: 'empty', text: cur.y + '년 ' + cur.m + '월호 보고서가 아직 없습니다.' }));
-        b.appendChild(h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', text: '보고서(.hwpx) 파일에서 가져오기', onclick: function () { $('dlgPick').close(); histImportDialog(); } })));
+        b.appendChild(h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', text: '보고서(.hwpx) 파일에서 가져오기', onclick: function () { $('dlgPick').close(); histImportDialog(function (added) { pickFromHist(st, sec, added[added.length - 1]); }); } })));
         f.innerHTML = ''; f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } }));
         return;
       }
@@ -1512,11 +1518,12 @@
           h('button', { type: 'button', class: 'btn ghost sm', text: '내용 보기', onclick: function (e) { e.preventDefault(); pre.classList.toggle('hidden'); } })), pre];
       };
       if (part) b.appendChild(h('b', { text: part + ' 파트 ' + mine.length + '건' }));
-      if (!mine.length) b.appendChild(h('p', { class: 'lbl', text: '이 보고서에는 ' + (part || '') + ' 파트로 분류된 항목이 없습니다.' }));
+      var autoAll = !!(part && !mine.length && rest.length);
+      if (!mine.length) b.appendChild(h('p', { class: 'lbl', text: '이 보고서에는 ' + (part || '') + ' 파트로 분류된 항목이 없습니다.' + (rest.length ? ' 아래 ‘다른 파트로 분류된 항목’에서 내 업무를 골라 가져오면 ‘' + part + '’ 파트로 들어갑니다.' : '') }));
       mine.forEach(function (x) { add(b, row(x)); });
       if (rest.length) {
-        var det = h('details', { class: 'more' }, h('summary', { text: '다른 파트로 분류된 항목 ' + rest.length + '건 (분류가 틀렸을 수 있습니다)' }));
-        det.open = showAll; det.addEventListener('toggle', function () { showAll = det.open; });
+        var det = h('details', { class: 'more' }, h('summary', { text: '다른 파트로 분류된 항목 ' + rest.length + '건' + (autoAll ? ' — 내 업무가 있으면 여기서 고르세요' : ' (분류가 틀렸을 수 있습니다)') }));
+        det.open = showAll || autoAll; det.addEventListener('toggle', function () { showAll = det.open; });
         rest.forEach(function (x) { add(det, row(x)); });
         b.appendChild(det);
       }
@@ -1533,13 +1540,15 @@
     };
     draw(); $('dlgPick').showModal();
   }
-  function histImportDialog() {
+  function histImportDialog(onDone) {
     $('pkTitle').textContent = '과거 보고서 가져오기';
-    $('pkDesc').textContent = DEPT + '의 과거 보고서가 아직 없습니다. 지난 월간업무보고(.hwpx)를 고르면 그 안에서 우리 부서 부분만 보관합니다.';
+    $('pkDesc').textContent = '지난 월간업무보고(.hwpx)를 고르면 그 안에서 「' + DEPT + '」 부분만 골라 이 PC에 보관합니다.';
     var b = $('pkBody'); b.innerHTML = '';
     b.appendChild(h('div', { class: 'notice info', text: '공사 전체 보고서 파일을 그대로 고르면 됩니다. 여러 달을 한꺼번에 골라도 됩니다. 파일은 이 PC 안에서만 읽고 어디로도 보내지 않습니다.' }));
     b.appendChild(h('button', { type: 'button', class: 'btn pri lg', id: 'btnHistImport', text: '보고서(.hwpx) 고르기', onclick: function () {
-      pickFiles('.hwpx', true, function (fs) { importHistoryFiles(fs).then(function (n) { if (n) { $('dlgPick').close(); render(); } }); });
+      pickFiles('.hwpx', true, function (fs) { importHistoryFiles(fs).then(function (added) {
+        if (added && added.length) { $('dlgPick').close(); render(); if (onDone) onDone(added); }
+      }); });
     } }));
     var f = $('pkFoot'); f.innerHTML = '';
     f.appendChild(h('span', { class: 'grow' })); f.appendChild(h('button', { type: 'button', class: 'btn', text: '닫기', onclick: function () { $('dlgPick').close(); } }));
